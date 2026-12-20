@@ -3,12 +3,19 @@ __pycache__/
 *.py[cod]
 *.egg-info/
 .venv/
+.pytest_cache/
+
+# Patch rejects & backups
+*.orig
+*.rej
 
 # Local secrets & runtime configs
 *.env
 !*.env.example
 osmos.json
 !osmos.json.example
+examples/pi-models.json
+!examples/pi-models.json.example
 *.local
 *.log
 

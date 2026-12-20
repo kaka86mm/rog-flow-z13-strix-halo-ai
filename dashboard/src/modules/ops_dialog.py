@@ -1,11 +1,11 @@
 """
-Ops & Maintenance Dialogs for Strix Halo Command Center (v8.8.0)
+Ops & Maintenance Dialogs for Strix Halo Command Center (v8.8.3)
 Adaptive Light/Dark + Bilingual (简体中文 / English) PyQt6 Maintenance Center:
   - Tab 0: Z13 Smart Router (:8082) & Muse Glimmer 1.5 (:8081)
   - Tab 1: Jev / NPU (FastFlowLM Decision Server)
-  - Tab 2: Clash (verge-mihomo Proxy Core)
-  - Tab 3: NodeBabyLink / 节点小宝 (owjdxb.service)
-  - Tab 4: System (Router, Muse, Orca, z13ctl, z13-refresh, diagnostics)
+  - Optional Tab: Clash (verge-mihomo Proxy Core, shown when installed)
+  - Optional Tab: NodeBabyLink Mesh (owjdxb.service, shown when installed)
+  - Final Tab: System (Router, Muse, z13ctl, z13-refresh, diagnostics)
 """
 import json
 from threading import Thread
@@ -241,7 +241,7 @@ class ModelPullDialog(QDialog):
         top = QHBoxLayout()
         self._status = QLabel()
         self._status.setObjectName("badge")
-        msg = f"正在从 ModelScope 拉取 {model_tag}…" if self._i18n.lang == "zh" else f"Downloading {model_tag} from ModelScope…"
+        msg = f"正在通过 FastFlowLM 拉取 {model_tag}…" if self._i18n.lang == "zh" else f"Downloading {model_tag} via FastFlowLM…"
         _set_badge(self._status, msg, "loading")
         top.addWidget(self._status)
         top.addStretch()
@@ -323,10 +323,9 @@ class ModelPullDialog(QDialog):
 
 
 class OpsMaintenanceDialog(QDialog):
-    """Unified Ops & Maintenance Center (Router & Muse, Jev NPU, Clash, NodeBabyLink, System)."""
+    """Unified Ops & Maintenance Center (Router & Muse, Jev NPU, optional Clash/NodeBabyLink, System)."""
 
-    TAB_ICONS = ("zap", "cpu", "globe", "link", "wrench")
-    TAB_KEYS = ("tab_router", "tab_jev", "tab_clash", "tab_nb", "tab_sys")
+    _LEGACY_TAB_MAP = {0: "router", 1: "jev", 2: "clash", 3: "nblink", 4: "sys"}
 
     def __init__(self, ops_mgr, initial_tab=0, parent=None, theme_watcher=None, i18n=None):
         super().__init__(parent)
@@ -381,15 +380,25 @@ class OpsMaintenanceDialog(QDialog):
 
         root.addWidget(self._build_header())
 
+        self._tab_specs = [
+            ("router", "zap", "tab_router", self._build_router_tab),
+            ("jev", "cpu", "tab_jev", self._build_jev_tab),
+        ]
+        if self.ops.clash.is_installed():
+            self._tab_specs.append(("clash", "globe", "tab_clash", self._build_clash_tab))
+        if self.ops.nblink.is_installed():
+            self._tab_specs.append(("nblink", "link", "tab_nb", self._build_nb_tab))
+        self._tab_specs.append(("sys", "wrench", "tab_sys", self._build_sys_tab))
+
         self.tabs = QTabWidget()
         self.tabs.setDocumentMode(True)
-        self.tabs.addTab(self._build_router_tab(), self._t("tab_router"))
-        self.tabs.addTab(self._build_jev_tab(), self._t("tab_jev"))
-        self.tabs.addTab(self._build_clash_tab(), self._t("tab_clash"))
-        self.tabs.addTab(self._build_nb_tab(), self._t("tab_nb"))
-        self.tabs.addTab(self._build_sys_tab(), self._t("tab_sys"))
+        for _tid, _icon, tkey, builder in self._tab_specs:
+            self.tabs.addTab(builder(), self._t(tkey))
         self.tabs.setIconSize(QSize(13, 13))
-        self.tabs.setCurrentIndex(max(0, min(4, initial_tab)))
+
+        want_id = initial_tab if isinstance(initial_tab, str) else self._LEGACY_TAB_MAP.get(initial_tab, "router")
+        start_idx = next((i for i, spec in enumerate(self._tab_specs) if spec[0] == want_id), 0)
+        self.tabs.setCurrentIndex(start_idx)
         self.tabs.currentChanged.connect(lambda _: self._refresh_current_tab())
         root.addWidget(self.tabs, 1)
 
@@ -439,14 +448,14 @@ class OpsMaintenanceDialog(QDialog):
             self._apply_nb(self._last_nb)
         retheme_icons(self, mode)
         c = icon_color("muted", mode)
-        for i, name in enumerate(self.TAB_ICONS):
-            self.tabs.setTabIcon(i, svg_icon(name, c, 13))
+        for i, (_tid, icon_name, _tkey, _builder) in enumerate(self._tab_specs):
+            self.tabs.setTabIcon(i, svg_icon(icon_name, c, 13))
 
     def apply_language(self, _lang=None):
         if self._closed:
             return
         self.setWindowTitle(self._t("ops_win_title"))
-        for i, key in enumerate(self.TAB_KEYS):
+        for i, (_tid, _icon_name, key, _builder) in enumerate(self._tab_specs):
             self.tabs.setTabText(i, self._t(key))
         for widget, key in self._i18n_bindings:
             widget.setText(self._t(key))
@@ -1106,7 +1115,7 @@ class OpsMaintenanceDialog(QDialog):
             self._jev_console.setPlainText(txt)
 
     # ------------------------------------------------------------------
-    # TAB 1: Clash (verge-mihomo)
+    # Optional TAB: Clash (verge-mihomo)
     # ------------------------------------------------------------------
     def _build_clash_tab(self):
         w = QWidget()
@@ -1374,7 +1383,7 @@ class OpsMaintenanceDialog(QDialog):
             self._clash_console.setPlainText(txt)
 
     # ------------------------------------------------------------------
-    # TAB 2: NodeBabyLink / 节点小宝
+    # Optional TAB: NodeBabyLink Mesh
     # ------------------------------------------------------------------
     def _build_nb_tab(self):
         w = QWidget()
@@ -1511,7 +1520,7 @@ class OpsMaintenanceDialog(QDialog):
             self._nb_console.setPlainText(txt)
 
     # ------------------------------------------------------------------
-    # TAB 3: System Ops
+    # Final TAB: System Ops
     # ------------------------------------------------------------------
     def _build_sys_tab(self):
         w = QWidget()
@@ -1639,20 +1648,26 @@ class OpsMaintenanceDialog(QDialog):
         if self._closed:
             return
         idx = self.tabs.currentIndex()
-        if idx == 0:
+        if not (0 <= idx < len(self._tab_specs)):
+            return
+        tid = self._tab_specs[idx][0]
+        if tid == "router":
             self._refresh_router_muse()
-        elif idx == 1:
+        elif tid == "jev":
             self._refresh_jev()
-        elif idx == 2:
+        elif tid == "clash":
             self._refresh_clash()
-        elif idx == 3:
+        elif tid == "nblink":
             self._refresh_nb()
-        elif idx == 4:
+        elif tid == "sys":
             self._refresh_sys()
 
     def _refresh_all(self):
+        tab_ids = {spec[0] for spec in self._tab_specs}
         self._refresh_router_muse()
         self._refresh_jev()
-        self._refresh_clash()
-        self._refresh_nb()
+        if "clash" in tab_ids:
+            self._refresh_clash()
+        if "nblink" in tab_ids:
+            self._refresh_nb()
         self._refresh_sys()

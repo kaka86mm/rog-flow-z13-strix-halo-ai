@@ -155,7 +155,7 @@ class PowerController:
         ):
             detail = (
                 f"{detail}\n"
-                "Check z13ctl-perms.service and 'users' group membership."
+                "Check z13ctl daemon permissions: run 'sudo z13ctl setup' or check group membership."
             )
         return detail
 
@@ -322,7 +322,7 @@ class PowerController:
 
     def check_auto_switch_async(self):
         """<1ms sysfs edge detector safe to call on the 3s UI timer; spawns a worker thread only on AC/DC transition."""
-        if not self._auto_enabled or self._auto_switch_inflight:
+        if (not self._auto_enabled and not self._auto_stop_llm) or self._auto_switch_inflight:
             return
         try:
             plugged = self.get_battery_info().get("plugged")
@@ -340,7 +340,7 @@ class PowerController:
 
     def check_auto_switch(self):
         with self._lock:
-            if not self._auto_enabled:
+            if not self._auto_enabled and not self._auto_stop_llm:
                 return
             try:
                 batt = self.get_battery_info()
@@ -348,10 +348,11 @@ class PowerController:
                 if plugged is None or plugged == self._last_plugged:
                     return
                 self._last_plugged = plugged
-                target = self._ac_profile if plugged else self._battery_profile
-                self.set_profile(target)
-                self._apply_auto_refresh(plugged)
-                self._apply_auto_rgb(plugged)
+                if self._auto_enabled:
+                    target = self._ac_profile if plugged else self._battery_profile
+                    self.set_profile(target)
+                    self._apply_auto_refresh(plugged)
+                    self._apply_auto_rgb(plugged)
                 if not plugged and self._auto_stop_llm:
                     if self.llm is not None and self.llm.available and self.llm.is_running():
                         threading.Thread(target=self.llm.stop, daemon=True).start()

@@ -12,10 +12,12 @@ The Strix Halo 128GB platform has a unique superpower: **121.5 GiB of unified me
 |---|---:|---|---:|---|
 | **Jev (`d1-omni:2b`)** | `:52625` | XDNA2 NPU | `~4.2 GiB` | **System 1**: ~80 ms zero-output-token structured probability router (`noul`/`choice`/`score`) + guardrail + native image/audio |
 | **Qwen4-35B-A3B (`UD-Q4_K_XL` + DFlash2)** | `:8080` | 8060S GPU | `~38.7 GiB` GTT | **System 2 Fast Lane**: 3B-active MoE (`THINK=off`), ultra-low TTFT (`61–150 ms`), 256K ctx — handles ~75% of routine Q&A/code |
-| **Muse Glimmer 1.5 (`30B Dense` + DFlash-2 + ViT-G/14)** | `:8081` | 8060S GPU | `~22.8 GiB` GTT | **System 2 Deep Lane**: full 30B dense reasoning + **1M native context** (`Q4_1` QAT KV, `4.06 GiB`, full `FAST_PREFILL` + FQ4 fusion) + strong vision |
+| **Muse Glimmer 1.5 (`30B Dense` + DFlash-2 + ViT-G/14)** | `:8081` | 8060S GPU | `~22.8 GiB` GTT* | **System 2 Deep Lane**: full 30B dense reasoning + **1M native context** (`Q4_1` QAT KV, `4.06 GiB`, full `FAST_PREFILL` + FQ4 fusion) + strong vision |
 | **Z13 Router (`z13-router.py`)** | `:8082` | CPU | `~33 MiB` | OpenAI proxy, GPU Gate, Session Affinity, Shadow Warmup, Prometheus `/metrics` |
-| **OS + Desktop + Command Center** | — | — | `~11 GiB` | Ubuntu 26.04 GNOME + PyQt6 tray |
+| **OS + Desktop + Command Center + Kernel/Page Cache** | — | — | `~14 GiB` | Ubuntu 26.04 GNOME + PyQt6 tray (`~11 GiB`) + kernel slabs/page cache (`~3 GiB`) |
 | **Total Resident** | — | — | **`~80 GiB`** | **`~40 GiB` free headroom, `Swap = 0 B`** |
+
+> \* **Muse footprint breakdown**: `18.29 GiB` is the base 30B model + 1M `Q4_1` KV pool + scratch (`test_mg_safety_gpu`); full live process GTT (`~22.8 GiB`) additionally includes the DFlash-2 drafter (`~2.0 GiB`), ViT-G/14 `mmproj` (`~2.0 GiB`), and ROCm runtime buffers.
 
 ### Why is `Qwen4-35B-A3B UD-Q4_K_XL` 34 GiB on disk?
 Inspection of both GGUF shards reveals **no quantization bug** — the model actually has **`56.38B` total parameters** (`5.14 bpw` average):
@@ -31,7 +33,7 @@ Inspection of both GGUF shards reveals **no quantization bug** — the model act
 
 ## 2. Solving Cross-Model Cold Prefill Without Shared KV Tensors
 
-Because Qwen4 and Muse have incompatible tokenizers and architectures, raw KV tensors cannot be copied between them. `z13-router.py` v2.6.0 solves cold prefill and multi-model routing at the gateway layer using four mechanisms:
+Because Qwen4 and Muse have incompatible tokenizers and architectures, raw KV tensors cannot be copied between them. `z13-router.py` v2.6.1 solves cold prefill and multi-model routing at the gateway layer using four mechanisms:
 
 1. **Preemptible Idle Async Shadow Prefix Warmup (`Qwen4 → Muse`)**:
    - After an `auto`-routed Qwen4 reply completes on a conversation (`1,200–32,000` chars, non-`tool_calls`), the router waits `1.0 s` (`Z13_WARMUP_DELAY_S`).
@@ -44,7 +46,7 @@ Because Qwen4 and Muse have incompatible tokenizers and architectures, raw KV te
    - Muse's chat template injects the `reasoning_effort` level into the system header; changing it mid-session invalidates 100% of KV cache. The router locks the session's warmed `effort` and tracks **both** `include_reasoning=True` and `include_reasoning=False` SHA-256 prefix hashes (covering `tools`, `response_format`, `reasoning_content`, and `input_image`/`image_url` digests) plus `first_msg_sig` continuity checks preventing reused `X-Session-Id` headers or stale warmups from bleeding state across conversations.
 4. **Full Dual-Backend OpenAI Parity, Agent Tool-Loop Handoff & Slow-Client Isolation**:
    - Normalizes `developer` role, `max_completion_tokens`, and `input_text`/`input_image` parts for Qwen4 while sanitizing `max_tokens: null`/`<=0`, `seed: -1`, `stop`, penalties, `tool_choice`, `thinking`, and `chat_template_kwargs` across `auto`, failover, and explicit Muse requests (injecting `DEFAULT_MUSE_MAX_TOKENS=32768`).
-   - Non-streaming requests release `GpuGate` *before* writing responses to slow clients, streaming writes enforce a bounded `30 s` client socket timeout (`499` on stall), `acquire_fg` uses non-blocking `poll` + `MSG_DONTWAIT` client-disconnect checks, and `/admin/*`, `/stats`, and `/metrics` enforce strict localhost-only `Origin` + `Host` DNS-rebinding checks (`403` on foreign origins/hosts).
+   - Non-streaming requests release `GpuGate` *before* writing responses to slow clients (while committing session state before sending the final response/EOF so rapid follow-up turns see zero race conditions), streaming writes enforce a bounded `30 s` client socket timeout (`499` on stall), `acquire_fg` uses non-blocking `poll` + `MSG_DONTWAIT` client-disconnect checks; when listening on loopback (`127.0.0.1`, default), all GET/POST endpoints reject foreign `Host` headers (`403` DNS-rebinding defense; set `Z13_HOST=0.0.0.0` + optional `Z13_ALLOWED_HOSTS` for LAN use), `POST /admin/*` rejects foreign `Origin` headers (`403`), and `Access-Control-Allow-Origin` reflects localhost origins only (never `*`).
 
 ---
 

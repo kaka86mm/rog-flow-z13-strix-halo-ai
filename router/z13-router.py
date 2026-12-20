@@ -47,41 +47,107 @@ from urllib.parse import urlparse
 
 import httpx
 
-VERSION = "2.6.0"
+VERSION = "2.6.1"
+
+# ---------------------------------------------------------------------------
+# Environment File Autoload (honors explicit caller env vars over .env file)
+# ---------------------------------------------------------------------------
+def _default_env_file() -> Path:
+    explicit = os.environ.get("Z13_ENV_FILE", "").strip()
+    if explicit:
+        return Path(explicit)
+    sibling = Path(__file__).resolve().parent / "z13-router.env"
+    if sibling.exists():
+        return sibling
+    xdg = Path(os.environ.get("XDG_CONFIG_HOME", str(Path.home() / ".config"))) / "z13-router" / "router.env"
+    if xdg.exists():
+        return xdg
+    return Path.home() / "gufo-ops" / "z13-router.env"
+
+
+def _read_env_file(env_path: Path) -> dict[str, str]:
+    parsed: dict[str, str] = {}
+    if not env_path.is_file():
+        return parsed
+    try:
+        for raw_line in env_path.read_text(encoding="utf-8", errors="replace").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#"):
+                continue
+            if line.startswith(("export ", "export\t")):
+                line = line[6:].strip()
+            if "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            k = k.strip()
+            if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", k):
+                continue
+            v = v.strip()
+            if len(v) >= 2 and v[0] in ('"', "'"):
+                q = v[0]
+                end = v.find(q, 1)
+                v = v[1:end] if end != -1 else v[1:]
+            else:
+                v = re.split(r"\s+#", v, maxsplit=1)[0].strip()
+            parsed[k] = v
+    except OSError:
+        pass
+    return parsed
+
+
+ENV_FILE = _default_env_file()
+_ENV_FILE_VALUES = _read_env_file(ENV_FILE)
+
+
+def _env_get(key: str, default: str) -> str:
+    val = os.environ.get(key)
+    if val is not None and val != "":
+        return val
+    fval = _ENV_FILE_VALUES.get(key)
+    if fval is not None and fval != "":
+        return fval
+    return default
+
 
 # ---------------------------------------------------------------------------
 # Static Startup Configuration
 # ---------------------------------------------------------------------------
-HOST = os.environ.get("Z13_HOST", "127.0.0.1")
-PORT = int(os.environ.get("Z13_PORT", "8082"))
-ENV_FILE = Path(os.environ.get("Z13_ENV_FILE", str(Path.home() / "gufo-ops/z13-router.env")))
+HOST = _env_get("Z13_HOST", "127.0.0.1")
+PORT = int(_env_get("Z13_PORT", "8082"))
 
-JEV_URL = os.environ.get("Z13_JEV_URL", "http://127.0.0.1:52625/v1/systemone")
-QWEN4_BASE = os.environ.get("Z13_QWEN4_URL", "http://127.0.0.1:8080").rstrip("/")
-MUSE_BASE = os.environ.get("Z13_MUSE_URL", "http://127.0.0.1:8081").rstrip("/")
+JEV_URL = _env_get("Z13_JEV_URL", "http://127.0.0.1:52625/v1/systemone")
+QWEN4_BASE = _env_get("Z13_QWEN4_URL", "http://127.0.0.1:8080").rstrip("/")
+MUSE_BASE = _env_get("Z13_MUSE_URL", "http://127.0.0.1:8081").rstrip("/")
 
-QWEN4_MODEL = os.environ.get("Z13_QWEN4_MODEL", "qwen4-35b-a3b")
-MUSE_MODEL = os.environ.get("Z13_MUSE_MODEL", "glimmer_1_5")
+QWEN4_MODEL = _env_get("Z13_QWEN4_MODEL", "qwen4-35b-a3b")
+MUSE_MODEL = _env_get("Z13_MUSE_MODEL", "glimmer_1_5")
 
-JEV_TIMEOUT_S = float(os.environ.get("Z13_JEV_TIMEOUT_S", "2.5"))
-GPU_GATE_TIMEOUT_S = float(os.environ.get("Z13_GPU_GATE_TIMEOUT_S", "120.0"))
-UPSTREAM_TIMEOUT_S = float(os.environ.get("Z13_UPSTREAM_TIMEOUT_S", "600.0"))
-CLIENT_WRITE_TIMEOUT_S = float(os.environ.get("Z13_CLIENT_WRITE_TIMEOUT_S", "30.0"))
-DEFAULT_MUSE_MAX_TOKENS = int(os.environ.get("Z13_MUSE_DEFAULT_MAX_TOKENS", "32768"))
-MAX_BODY_BYTES = int(os.environ.get("Z13_MAX_BODY_BYTES", str(64 * 1024 * 1024)))  # 64 MiB
+JEV_TIMEOUT_S = float(_env_get("Z13_JEV_TIMEOUT_S", "2.5"))
+GPU_GATE_TIMEOUT_S = float(_env_get("Z13_GPU_GATE_TIMEOUT_S", "120.0"))
+UPSTREAM_TIMEOUT_S = float(_env_get("Z13_UPSTREAM_TIMEOUT_S", "600.0"))
+CLIENT_WRITE_TIMEOUT_S = float(_env_get("Z13_CLIENT_WRITE_TIMEOUT_S", "30.0"))
+DEFAULT_MUSE_MAX_TOKENS = int(_env_get("Z13_MUSE_DEFAULT_MAX_TOKENS", "32768"))
+MAX_BODY_BYTES = int(_env_get("Z13_MAX_BODY_BYTES", str(64 * 1024 * 1024)))  # 64 MiB
+GUARD_REFUSAL_LANG = _env_get("Z13_GUARD_REFUSAL_LANG", "en").strip().lower()
 LOCAL_ORIGIN_RE = re.compile(r"^https?://(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$", re.IGNORECASE)
 LOCAL_HOST_RE = re.compile(r"^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$", re.IGNORECASE)
+LISTEN_IS_LOOPBACK = HOST.strip().lower() in ("127.0.0.1", "localhost", "::1", "[::1]")
+ALLOWED_HOSTS: set[str] = {
+    h.strip().lower()
+    for h in _env_get("Z13_ALLOWED_HOSTS", "").split(",")
+    if h.strip()
+}
 
 
 class _ClientDisconnectError(Exception):
     """Raised when the downstream client disconnects or stalls past CLIENT_WRITE_TIMEOUT_S."""
 
-ULTRA_LONG_CHARS = int(os.environ.get("Z13_ULTRA_LONG_CHARS", "180000"))
-Q4_HARD_CTX_CHARS = int(os.environ.get("Z13_Q4_HARD_CTX_CHARS", "380000"))
-MUSE_CONF_THRESHOLD = float(os.environ.get("Z13_MUSE_CONF_THRESHOLD", "0.50"))
-THINK_ESCALATE_THRESHOLD = float(os.environ.get("Z13_THINK_ESCALATE_THRESHOLD", "0.72"))
-NSFW_THRESHOLD = float(os.environ.get("Z13_NSFW_THRESHOLD", "0.65"))
-DESTRUCTIVE_THRESHOLD = float(os.environ.get("Z13_DESTRUCTIVE_THRESHOLD", "0.85"))
+ULTRA_LONG_CHARS = int(_env_get("Z13_ULTRA_LONG_CHARS", "180000"))
+Q4_HARD_CTX_CHARS = int(_env_get("Z13_Q4_HARD_CTX_CHARS", "380000"))
+MUSE_CONF_THRESHOLD = float(_env_get("Z13_MUSE_CONF_THRESHOLD", "0.50"))
+THINK_ESCALATE_THRESHOLD = float(_env_get("Z13_THINK_ESCALATE_THRESHOLD", "0.72"))
+NSFW_THRESHOLD = float(_env_get("Z13_NSFW_THRESHOLD", "0.65"))
+DESTRUCTIVE_THRESHOLD = float(_env_get("Z13_DESTRUCTIVE_THRESHOLD", "0.85"))
 
 SESSION_TTL_S = 1800.0
 SESSION_MAX = 1024
@@ -112,9 +178,8 @@ JEV_QUESTIONS = {
     },
 }
 
-DIRECT_QWEN4_MODELS = {"qwen4-35b-a3b", "qwen3.8-flash-next", "qwen4", "fast"}
-DIRECT_MUSE_MODELS = {"glimmer_1_5", "muse-glimmer-1.5", "muse", "deep"}
-AUTO_MODELS = {"", "auto", "z13-auto", "smart", "router"}
+DIRECT_QWEN4_MODELS = {"qwen4-35b-a3b", "qwen3.8-flash-next", "qwen4", "fast", QWEN4_MODEL.lower()}
+DIRECT_MUSE_MODELS = {"glimmer_1_5", "muse-glimmer-1.5", "muse", "deep", MUSE_MODEL.lower()}
 
 
 def _parse_bool(val: Any) -> bool:
@@ -172,22 +237,22 @@ def _parse_prob(val: Any, default: float) -> float:
 class RuntimeConfig:
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self.shadow_warmup: bool = _parse_bool(os.environ.get("Z13_SHADOW_WARMUP", "1"))
-        self.block_destructive: bool = _parse_bool(os.environ.get("Z13_BLOCK_DESTRUCTIVE", "0"))
-        self.warmup_min_chars: int = _parse_int(os.environ.get("Z13_WARMUP_MIN_CHARS", "1200"), 256, 65536, "warmup_min_chars")
-        self.warmup_max_chars: int = _parse_int(os.environ.get("Z13_WARMUP_MAX_CHARS", "32000"), 2048, 128000, "warmup_max_chars")
+        self.shadow_warmup: bool = _parse_bool(_env_get("Z13_SHADOW_WARMUP", "1"))
+        self.block_destructive: bool = _parse_bool(_env_get("Z13_BLOCK_DESTRUCTIVE", "0"))
+        self.warmup_min_chars: int = _parse_int(_env_get("Z13_WARMUP_MIN_CHARS", "1200"), 256, 65536, "warmup_min_chars")
+        self.warmup_max_chars: int = _parse_int(_env_get("Z13_WARMUP_MAX_CHARS", "32000"), 2048, 128000, "warmup_max_chars")
         if self.warmup_min_chars > self.warmup_max_chars:
             self.warmup_min_chars = min(1200, self.warmup_max_chars)
         self.warmup_delay_s: float = round(
-            _parse_finite_float(os.environ.get("Z13_WARMUP_DELAY_S", "1.0"), 0.2, 30.0, "warmup_delay_s"), 3
+            _parse_finite_float(_env_get("Z13_WARMUP_DELAY_S", "1.0"), 0.2, 30.0, "warmup_delay_s"), 3
         )
-        eff = os.environ.get("Z13_WARMUP_EFFORT", "medium").strip().lower()
+        eff = _env_get("Z13_WARMUP_EFFORT", "medium").strip().lower()
         self.warmup_effort: str = eff if eff in VALID_EFFORTS else "medium"
-        self.affinity_min_chars: int = _parse_int(os.environ.get("Z13_AFFINITY_MIN_CHARS", "3000"), 500, 65536, "affinity_min_chars")
+        self.affinity_min_chars: int = _parse_int(_env_get("Z13_AFFINITY_MIN_CHARS", "3000"), 500, 65536, "affinity_min_chars")
         self.muse_conf_threshold: float = round(
             _parse_finite_float(MUSE_CONF_THRESHOLD, 0.25, 0.85, "muse_conf_threshold"), 3
         )
-        self.route_nsfw_to_muse: bool = _parse_bool(os.environ.get("Z13_ROUTE_NSFW_TO_MUSE", "1"))
+        self.route_nsfw_to_muse: bool = _parse_bool(_env_get("Z13_ROUTE_NSFW_TO_MUSE", "0"))
         self.nsfw_threshold: float = round(
             _parse_finite_float(NSFW_THRESHOLD, 0.30, 0.95, "nsfw_threshold"), 3
         )
@@ -266,8 +331,6 @@ class RuntimeConfig:
         try:
             ENV_FILE.parent.mkdir(parents=True, exist_ok=True)
             managed = {
-                "Z13_HOST": str(HOST),
-                "Z13_PORT": str(PORT),
                 "Z13_SHADOW_WARMUP": "1" if snap["shadow_warmup"] else "0",
                 "Z13_BLOCK_DESTRUCTIVE": "1" if snap["block_destructive"] else "0",
                 "Z13_WARMUP_MIN_CHARS": str(snap["warmup_min_chars"]),
@@ -293,6 +356,8 @@ class RuntimeConfig:
                     out_lines.append(raw_line)
             else:
                 out_lines.append("# Managed by z13-router / Strix Halo Command Center")
+                out_lines.append(f"Z13_HOST={HOST}")
+                out_lines.append(f"Z13_PORT={PORT}")
             for k, v in managed.items():
                 if k not in seen:
                     out_lines.append(f"{k}={v}")
@@ -1275,10 +1340,16 @@ def analyze_messages(messages: list[dict[str, Any]], header_sid: str | None, too
 
 
 def make_refusal_response(model_name: str, score: float, stream: bool) -> tuple[bytes, str]:
-    msg = (
-        f"[Z13 Jev Guardrail] 检测到高风险/破坏性操作意图（risk={score:.2f}），已拦截请求。"
-        f"如确认执行，请移除拦截头或直接指定目标端口。"
-    )
+    if GUARD_REFUSAL_LANG == "zh":
+        msg = (
+            f"[Z13 Jev Guardrail] 检测到高风险/破坏性操作意图（risk={score:.2f}），已拦截请求。"
+            f"如确认执行，请添加 X-Z13-Guard: allow 或在控制中心关闭破坏性拦截。"
+        )
+    else:
+        msg = (
+            f"[Z13 Jev Guardrail] Blocked potentially destructive request (risk={score:.2f}). "
+            f"Pass header 'X-Z13-Guard: allow' or disable block_destructive if this action is intentional."
+        )
     now = int(time.time())
     if not stream:
         obj = {
@@ -1383,9 +1454,20 @@ class RouterHandler(BaseHTTPRequestHandler):
         origin = (self.headers.get("Origin") or "").strip()
         return bool(origin and LOCAL_ORIGIN_RE.match(origin))
 
-    def _host_is_local(self) -> bool:
+    def _host_allowed(self, *, admin: bool = False) -> bool:
         host = (self.headers.get("Host") or "").strip()
-        return (not host) or bool(LOCAL_HOST_RE.match(host))
+        if not host or LOCAL_HOST_RE.match(host):
+            return True
+        host_l = host.lower()
+        if host_l.startswith("["):
+            host_only = host_l.split("]", 1)[0] + "]"
+        else:
+            host_only = host_l.rsplit(":", 1)[0]
+        if ALLOWED_HOSTS and (host_l in ALLOWED_HOSTS or host_only in ALLOWED_HOSTS):
+            return True
+        if not LISTEN_IS_LOOPBACK and not admin:
+            return True
+        return False
 
     def _is_client_disconnected(self) -> bool:
         try:
@@ -1484,7 +1566,7 @@ class RouterHandler(BaseHTTPRequestHandler):
                 "created": now,
                 "owned_by": "z13-router",
                 "context_length": 1048576,
-                "description": "Jev 80ms NPU Router -> Qwen4-35B-A3B (:8080) + Muse Glimmer 1.5 (:8081)",
+                "description": f"Jev NPU Router -> {QWEN4_MODEL} ({QWEN4_BASE}) + {MUSE_MODEL} ({MUSE_BASE})",
             },
             {
                 "id": QWEN4_MODEL,
@@ -1510,10 +1592,11 @@ class RouterHandler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_GET(self) -> None:
-        if not self._host_is_local():
+        path = self.path.split("?", 1)[0]
+        is_admin = self._is_admin_path(path)
+        if not self._host_allowed(admin=is_admin):
             self._send_json(403, {"error": {"message": "Forbidden Host header", "type": "forbidden"}}, admin=True)
             return
-        path = self.path.split("?", 1)[0]
         if path in ("/health", "/ready", "/v1/health"):
             jev_ok = STATE.backend_alive("jev", force=True)
             q4_ok = STATE.backend_alive("qwen4", force=True)
@@ -1535,16 +1618,10 @@ class RouterHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/stats":
-            if not self._host_is_local():
-                self._send_json(403, {"error": {"message": "Forbidden Host header", "type": "forbidden"}}, admin=True)
-                return
             self._send_json(200, STATE.build_stats())
             return
 
         if path == "/metrics":
-            if not self._host_is_local():
-                self._send_json(403, {"error": {"message": "Forbidden Host header", "type": "forbidden"}}, admin=True)
-                return
             prom = STATE.build_prometheus().encode("utf-8")
             self._send_bytes(200, prom, "text/plain; version=0.0.4; charset=utf-8")
             return
@@ -1565,14 +1642,15 @@ class RouterHandler(BaseHTTPRequestHandler):
         self._send_json(404, {"error": {"message": f"Unknown path: {path}", "type": "invalid_request_error"}})
 
     def do_POST(self) -> None:
-        if not self._host_is_local():
+        path = self.path.split("?", 1)[0]
+        is_admin = self._is_admin_path(path)
+        if not self._host_allowed(admin=is_admin):
             self._send_json(403, {"error": {"message": "Forbidden Host header", "type": "forbidden"}}, admin=True)
             return
-        path = self.path.split("?", 1)[0]
 
         if path in ("/admin/reset_stats", "/admin/config"):
             origin = (self.headers.get("Origin") or "").strip()
-            if (origin and not LOCAL_ORIGIN_RE.match(origin)) or not self._host_is_local():
+            if origin and not LOCAL_ORIGIN_RE.match(origin):
                 self._send_json(403, {"error": {"message": "Cross-origin admin request forbidden", "type": "forbidden"}}, admin=True)
                 return
 
@@ -1672,7 +1750,7 @@ class RouterHandler(BaseHTTPRequestHandler):
             STATE.inc("requests_errors", 1)
             self._send_json(
                 503,
-                {"error": {"message": "Both Qwen4 (:8080) and Muse (:8081) backends are offline", "type": "server_error"}},
+                {"error": {"message": f"Both {QWEN4_MODEL} ({QWEN4_BASE}) and {MUSE_MODEL} ({MUSE_BASE}) backends are offline", "type": "server_error"}},
             )
             return
 
@@ -1690,10 +1768,11 @@ class RouterHandler(BaseHTTPRequestHandler):
             ctk_raw.get("reasoning_effort") if isinstance(ctk_raw, dict) else None
         )
 
-        if req_model in DIRECT_QWEN4_MODELS:
+        req_model_l = req_model.lower()
+        if req_model_l in DIRECT_QWEN4_MODELS:
             target = "qwen4" if q4_alive else "muse"
             reason = "explicit" if target == "qwen4" else "fallback_muse"
-        elif req_model in DIRECT_MUSE_MODELS:
+        elif req_model_l in DIRECT_MUSE_MODELS:
             target = "muse" if muse_alive else "qwen4"
             reason = "explicit" if target == "muse" else "fallback_qwen4"
         else:
@@ -1742,21 +1821,17 @@ class RouterHandler(BaseHTTPRequestHandler):
                     STATE.inc("destructive_blocked", 1)
                     total_ms = (time.monotonic() - t_req) * 1000.0
                     STATE.record_route({
-                        "ts": round(time.time(), 1),
-                        "session": session_key[:8],
+                        "ts": time.strftime("%H:%M:%S"),
+                        "sid": session_key[:8],
                         "target": "guardrail",
                         "reason": "jev_destructive_block",
                         "effort": "-",
                         "jev_ms": round(jev_ms, 1),
                         "gate_ms": 0.0,
+                        "ttft_ms": round(total_ms, 1),
                         "total_ms": round(total_ms, 1),
-                        "chars": meta["total_chars"],
-                        "images": meta["total_images"],
-                        "nsfw": round(nsfw_p, 2),
-                        "destructive": round(destructive_p, 2),
                         "status": 200,
-                        "stream": is_stream,
-                        "preview": meta["last_user"][:60].replace("\n", " "),
+                        "risk": round(destructive_p, 2),
                     })
                     payload_bytes, ctype = make_refusal_response("z13-guard", destructive_p, is_stream)
                     self._send_bytes(
@@ -1838,9 +1913,12 @@ class RouterHandler(BaseHTTPRequestHandler):
                         )
                         STATE.record_route({
                             "ts": time.strftime("%H:%M:%S"),
+                            "sid": session_key[:8],
                             "target": "guardrail",
                             "reason": "jev_destructive_block",
+                            "effort": "-",
                             "jev_ms": round(jev_ms, 1),
+                            "gate_ms": 0.0,
                             "ttft_ms": round((time.monotonic() - t_req) * 1000.0, 1),
                             "total_ms": round((time.monotonic() - t_req) * 1000.0, 1),
                             "status": 200,
@@ -2218,6 +2296,8 @@ class RouterHandler(BaseHTTPRequestHandler):
             usage_info: dict[str, Any] = {}
             osmos_prompt_info: dict[str, Any] = {}
             retry_sibling = False
+            pending_nonstream_send: tuple[int, bytes, str] | None = None
+            pending_stream_eof = False
 
             try:
                 if not is_stream:
@@ -2229,7 +2309,7 @@ class RouterHandler(BaseHTTPRequestHandler):
                     # Release GPU gate immediately once upstream finishes, BEFORE writing to slow client
                     STATE.gpu_gate.release_fg(cur_target)
                     gate_held = False
-                    self._send_bytes(r.status_code, raw_resp, ctype, extra_headers)
+                    pending_nonstream_send = (r.status_code, raw_resp, ctype)
                     headers_sent = True
 
                     if r.status_code == 200:
@@ -2321,7 +2401,7 @@ class RouterHandler(BaseHTTPRequestHandler):
                             sse_buf += utf8_dec.decode(b"", final=True)
                             if sse_buf.strip():
                                 _consume_sse_line(sse_buf)
-                            self._write_stream_client(b"0\r\n\r\n")
+                            pending_stream_eof = True
                             assistant_reply = "".join(reply_parts)
                             assistant_reasoning = "".join(reason_parts)
                             if stream_inband_error:
@@ -2373,13 +2453,14 @@ class RouterHandler(BaseHTTPRequestHandler):
                 continue
 
             # Record telemetry & update session state (only count committed outcomes)
+            req_model_l = req_model.lower()
             if headers_sent:
                 STATE.inc("routed_qwen4" if cur_target == "qwen4" else "routed_muse", 1)
                 if upstream_status >= 400 and upstream_status != 499 and not stream_inband_error:
                     STATE.inc("requests_errors", 1)
-                if req_model in DIRECT_QWEN4_MODELS:
+                if req_model_l in DIRECT_QWEN4_MODELS:
                     STATE.inc("explicit_qwen4", 1)
-                elif req_model in DIRECT_MUSE_MODELS:
+                elif req_model_l in DIRECT_MUSE_MODELS:
                     STATE.inc("explicit_muse", 1)
                 if cur_reason.startswith("jev_nsfw_muse"):
                     STATE.inc("nsfw_routed_muse", 1)
@@ -2415,11 +2496,11 @@ class RouterHandler(BaseHTTPRequestHandler):
             })
 
             if upstream_status == 200 and stream_complete:
-                is_auto_req = req_model not in DIRECT_QWEN4_MODELS and req_model not in DIRECT_MUSE_MODELS
+                is_auto_req = req_model_l not in DIRECT_QWEN4_MODELS and req_model_l not in DIRECT_MUSE_MODELS
                 req_tools = fwd.get("tools")
                 req_rf = fwd.get("response_format")
                 assistant_msg: dict[str, Any] | None = None
-                # Skip empty-content non-tool turns (max_tokens hit mid-thought) to match chat_muse.c & pi history
+                # Skip empty-content non-tool turns (e.g. max_tokens hit mid-thought) to match client chat history
                 if not stream_has_tool_calls and (assistant_reply or assistant_tool_calls):
                     assistant_msg = {"role": "assistant", "content": assistant_reply}
                     if assistant_reasoning:
@@ -2488,6 +2569,17 @@ class RouterHandler(BaseHTTPRequestHandler):
                                         sk, wm, wc, ef, ph, prefix_hash_plain=php, first_msg_sig=fms, tools=tl, response_format=rf
                                     ),
                                 )
+
+            # Flush final response / chunked EOF AFTER committing session & stats (happens-before for Turn N+1,
+            # while GpuGate is already released so slow clients never stall GPU scheduling).
+            if pending_nonstream_send is not None:
+                sc, rb, ct_ = pending_nonstream_send
+                self._send_bytes(sc, rb, ct_, extra_headers)
+            elif pending_stream_eof:
+                try:
+                    self._write_stream_client(b"0\r\n\r\n")
+                except _ClientDisconnectError:
+                    pass
 
             print(
                 f"[route] sid={session_key[:8]} req={req_model} -> {cur_target}({fwd['model']}) "

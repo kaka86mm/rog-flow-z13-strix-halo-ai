@@ -8,6 +8,7 @@ Environment=OSMOS_MG_FAST_PREFILL=1
 Environment=HOST=127.0.0.1
 Environment=PORT=8081
 Environment=CTX=1m
+EnvironmentFile=-%h/gufo-ops/osmos-muse.env
 ExecStartPre=/bin/bash -c 'for i in $(seq 1 30); do if [ -r /dev/kfd ] && [ -w /dev/kfd ]; then for r in /dev/dri/renderD*; do [ -r "$r" ] && [ -w "$r" ] && exit 0; done; fi; sleep 0.5; done; echo "Timed out waiting for /dev/kfd and /dev/dri/renderD* ACLs" >&2; exit 1'
 ExecStart=%h/gufo-ops/osmos-muse-glimmer-1.5.sh
 LimitMEMLOCK=infinity

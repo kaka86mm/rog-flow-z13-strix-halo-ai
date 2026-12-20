@@ -70,6 +70,7 @@ class RGBController:
                 (p for p in ("/usr/local/bin/z13ctl", "/usr/bin/z13ctl") if Path(p).exists()),
                 None,
             )
+            self._z13ctl_bin = z13_bin or "z13ctl"
             if not z13_bin:
                 return False
             if Path(_Z13CTL_SOCKET).exists():
@@ -98,8 +99,11 @@ class RGBController:
                 self._queue_worker_started = True
                 threading.Thread(target=self._process_queue, daemon=True).start()
 
+    def _z13_bin(self):
+        return getattr(self, "_z13ctl_bin", None) or shutil.which("z13ctl") or "z13ctl"
+
     def _device_command(self, device, *args):
-        cmd = ["z13ctl"]
+        cmd = [self._z13_bin()]
         if device:
             cmd.extend(["--device", device])
         cmd.extend(args)
@@ -246,7 +250,7 @@ class RGBController:
             self._kb_brightness, self._kb_animation = 0, None
             self._lb_on, self._lb_animation = False, None
         self._run_bg_command(
-            ["z13ctl", "off"],
+            [self._z13_bin(), "off"],
             success_msg="Lighting turned off",
             error_msg="Failed to turn off lighting",
         )
@@ -321,7 +325,7 @@ class RGBController:
         if anim_type == "rainbow":
             self._run_bg_command(
                 [
-                    "z13ctl", "--device", "lightbar", "apply",
+                    self._z13_bin(), "--device", "lightbar", "apply",
                     "--mode", "rainbow", "--speed", speed_name,
                 ],
                 success_msg="Backlight rainbow activated",
@@ -332,7 +336,7 @@ class RGBController:
             color = f"{c1[0]:02x}{c1[1]:02x}{c1[2]:02x}" if c1 else "FFFFFF"
             self._run_bg_command(
                 [
-                    "z13ctl", "--device", "lightbar", "apply",
+                    self._z13_bin(), "--device", "lightbar", "apply",
                     "--mode", "breathe", "--color", color, "--speed", speed_name,
                 ],
                 success_msg="Backlight breathing activated",

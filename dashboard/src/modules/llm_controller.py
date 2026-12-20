@@ -1,18 +1,20 @@
 import json
+import os
 import shutil
 import subprocess
 import time
 import urllib.request
-
-_LOCAL_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 from datetime import datetime, timezone
 from pathlib import Path
 
-LLM_CONTAINER = "gufo-flashnext"
-LLM_API_PORT = 8080
-LLM_MODEL_ID = "qwen4-35b-a3b"
+_LOCAL_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+LLM_CONTAINER = os.environ.get("Z13_LLM_CONTAINER", "gufo-flashnext")
+LLM_API_PORT = int(os.environ.get("Z13_LLM_PORT", "8080"))
+LLM_ROUTER_PORT = int(os.environ.get("Z13_ROUTER_PORT", "8082"))
+LLM_MODEL_ID = os.environ.get("Z13_QWEN4_MODEL", "qwen4-35b-a3b")
 LLM_STOP_TIMEOUT = 60  # seconds; clean KFD/GTT unload before stop
-LLM_CACHE_DIR = Path.home() / "gufo-cache-qwen4"
+LLM_CACHE_DIR = Path(os.environ.get("Z13_LLM_CACHE_DIR", str(Path.home() / "gufo-cache-qwen4")))
 
 
 def _read_int(path):
@@ -51,21 +53,24 @@ class LLMController:
         return bool(result and result.returncode == 0)
 
     def _run_docker(self, args, timeout=15):
+        docker_bin = shutil.which("docker")
+        if not docker_bin:
+            return None
         try:
             result = subprocess.run(
-                ["docker"] + args, capture_output=True, text=True, timeout=timeout
+                [docker_bin] + args, capture_output=True, text=True, timeout=timeout
             )
         except Exception:
             result = None
         if result is not None and result.returncode == 0:
             return result
         err_txt = ((result.stderr or "") + "\n" + (result.stdout or "")).lower() if result else ""
-        if result is None or "permission denied" in err_txt or "got permission" in err_txt:
+        if "permission denied" in err_txt or "got permission" in err_txt:
             try:
                 sudo_res = subprocess.run(
-                    ["sudo", "-n", "docker"] + args, capture_output=True, text=True, timeout=timeout
+                    ["sudo", "-n", docker_bin] + args, capture_output=True, text=True, timeout=timeout
                 )
-                if sudo_res.returncode == 0 or result is None:
+                if sudo_res.returncode == 0:
                     return sudo_res
             except Exception:
                 pass
@@ -410,11 +415,11 @@ class LLMController:
         model_id = self.get_active_model_id()
         use_router = False
         try:
-            with socket.create_connection(("127.0.0.1", 8082), timeout=0.4):
+            with socket.create_connection(("127.0.0.1", LLM_ROUTER_PORT), timeout=0.4):
                 use_router = True
         except OSError:
             use_router = False
-        target_port = 8082 if use_router else LLM_API_PORT
+        target_port = LLM_ROUTER_PORT if use_router else LLM_API_PORT
         payload = json.dumps({
             "model": model_id,
             "max_tokens": 128,

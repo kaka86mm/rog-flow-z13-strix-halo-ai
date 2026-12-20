@@ -1,11 +1,11 @@
 """
-Ops & Maintenance Controllers for Strix Halo Command Center (v8.8.0)
+Ops & Maintenance Controllers for Strix Halo Command Center (v8.8.3)
 Provides live telemetry, diagnostics, and maintenance actions for:
   - Z13 Smart Router Gateway (z13-router.service, :8082)
   - Muse Glimmer 1.5 30B (osmos-muse-glimmer.service, :8081)
   - Jev / System One NPU Decision Server (FastFlowLM / flm-decision.service, :52625)
-  - Clash / Mihomo Proxy Core (verge-mihomo.service + Unix socket REST API)
-  - NodeBabyLink / 节点小宝 (owjdxb.service + local API + tunnel freeze detection)
+  - Optional: Clash / Mihomo Proxy Core (verge-mihomo.service, auto-hidden if not installed)
+  - Optional: NodeBabyLink Mesh (owjdxb.service, auto-hidden if not installed)
   - System Ops (z13-router, osmos-muse-glimmer, z13ctl, z13-refresh, memory/NPU/gufo/Muse/Router diagnostics)
 """
 import http.client
@@ -17,9 +17,31 @@ import socket
 import subprocess
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
+
+_OPS_DIR = Path(os.environ.get("Z13_OPS_DIR", os.environ.get("OPS_DIR", str(Path.home() / "gufo-ops"))))
+_ROUTER_PORT = int(os.environ.get("Z13_ROUTER_PORT", os.environ.get("Z13_PORT", "8082")))
+_MUSE_PORT = int(os.environ.get("Z13_MUSE_PORT", "8081"))
+_LLM_PORT = int(os.environ.get("Z13_LLM_PORT", "8080"))
+_LLM_CONTAINER = os.environ.get("Z13_LLM_CONTAINER", "gufo-flashnext")
+
+
+def _unit_installed(unit, *, user=False):
+    """Fast check whether a systemd unit file exists on this host."""
+    if user:
+        xdg = Path(os.environ.get("XDG_CONFIG_HOME", str(Path.home() / ".config"))) / "systemd" / "user" / unit
+        if xdg.exists() or (Path("/etc/systemd/user") / unit).exists() or (Path("/usr/lib/systemd/user") / unit).exists():
+            return True
+        rc, out, _ = _run(["systemctl", "--user", "list-unit-files", unit, "--no-legend"], timeout=3)
+        return rc == 0 and unit in (out or "")
+    for base in (Path("/etc/systemd/system"), Path("/usr/lib/systemd/system"), Path("/lib/systemd/system")):
+        if (base / unit).exists():
+            return True
+    rc, out, _ = _run(["systemctl", "list-unit-files", unit, "--no-legend"], timeout=3)
+    return rc == 0 and unit in (out or "")
 
 
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
@@ -94,6 +116,16 @@ class ClashController:
 
     def __init__(self, notifier=None):
         self.notifier = notifier
+        self._installed_cache = None
+
+    def is_installed(self):
+        if self._installed_cache is None:
+            self._installed_cache = bool(
+                _unit_installed(self.SERVICE, user=False)
+                or os.path.exists(self.SOCK_PATH)
+                or os.path.exists(self.GUI_BIN)
+            )
+        return self._installed_cache
 
     def _read_secret(self):
         try:
@@ -223,7 +255,7 @@ class ClashController:
                 info["primary_group"] = primary
                 now = selectors[primary]["now"]
                 info["primary_now"] = now
-                # Follow chain (e.g., Proxies -> HK -> actual IEPL node)
+                # Follow nested selector chain to the resolved leaf proxy node
                 cur = now
                 seen = {primary}
                 while cur in selectors and cur not in seen:
@@ -379,11 +411,21 @@ class NodeBabyLinkController:
     CLIENT_LOG = LOG_DIR / "NodeBabyLinkClient.log"
     SERVICE_LOG = LOG_DIR / "NodeBabyLinkService.log"
     LOCAL_API = "http://127.0.0.1:16880"
-    # Configure custom mesh peers via env STRIX_NB_PEERS='[["PeerA","100.64.0.2",8080,"/"]]'
+    # Configure custom mesh peers via env STRIX_NB_PEERS='[["PeerA","198.51.100.2",8080,"/"]]'
     DEFAULT_PEERS = []
 
     def __init__(self, notifier=None):
         self.notifier = notifier
+        self._installed_cache = None
+
+    def is_installed(self):
+        if self._installed_cache is None:
+            self._installed_cache = bool(
+                _unit_installed(self.SERVICE, user=False)
+                or self.INI_PATH.exists()
+                or self.LOG_DIR.exists()
+            )
+        return self._installed_cache
 
     def _get_peers(self):
         raw = os.environ.get("STRIX_NB_PEERS", "").strip()
@@ -528,7 +570,7 @@ class NodeBabyLinkController:
         ok = rc == 0
         if self.notifier:
             self.notifier.notify(
-                "节点小宝 (NodeBabyLink)",
+                "NodeBabyLink",
                 f"{action.title()} {'succeeded' if ok else 'failed: ' + err}",
                 "success" if ok else "error",
                 3000,
@@ -547,7 +589,7 @@ class NodeBabyLinkController:
 
         peers = self._get_peers()
         if not peers:
-            return True, "No probe peers configured. Set STRIX_NB_PEERS='[[\"Host\",\"100.64.0.2\",8080,\"/\"]]' to enable."
+            return True, "No probe peers configured. Set STRIX_NB_PEERS='[[\"Host\",\"198.51.100.2\",8080,\"/\"]]' to enable."
 
         for label, ip, port, path in peers:
             t0 = time.monotonic()
@@ -574,9 +616,9 @@ class NodeBabyLinkController:
                     f.seek(min(before_size, self.CLIENT_LOG.stat().st_size))
                     delta = f.read().decode("utf-8", errors="replace")
                 if "ERROR_FROZEN" in delta:
-                    diag.append("⚠ 云端信令返回 ERROR_FROZEN：请到节点小宝 App →「异地组网 → 组网成员管理」检查本机是否被冻结或超出设备配额。")
+                    diag.append("⚠ Signaling returned ERROR_FROZEN: check device authorization / quota in NodeBabyLink.")
                 if "311 Offline" in delta:
-                    diag.append("ℹ 检测到部分对端返回 311 Offline（对端离线）。")
+                    diag.append("ℹ One or more mesh peers returned 311 Offline.")
         except Exception:
             pass
 
@@ -610,9 +652,9 @@ class NodeBabyLinkController:
 # =============================================================================
 class JevController:
     SERVICE = "flm-decision.service"
-    ENV_FILE = Path.home() / "gufo-ops/flm-decision.env"
+    ENV_FILE = Path(os.environ.get("Z13_FLM_ENV_FILE", str(_OPS_DIR / "flm-decision.env")))
     MODELS_DIR = Path.home() / ".config/flm/models"
-    DEFAULT_PORT = 52625
+    DEFAULT_PORT = int(os.environ.get("Z13_JEV_PORT", "52625"))
     POWER_MODES = ("powersaver", "balanced", "performance", "turbo")
     # Curated XDNA2 NPU2 System-One decision models: (tag, desc_en, desc_zh)
     DECISION_CATALOG = [
@@ -628,6 +670,22 @@ class JevController:
         self.notifier = notifier
         self._npu_cache = None
         self._npu_cache_ts = 0.0
+        self._installed_models_cache = None
+        self._installed_models_ts = 0.0
+        self._unit_installed_cache = None
+
+    def is_installed(self):
+        if self._unit_installed_cache is None:
+            self._unit_installed_cache = bool(_unit_installed(self.SERVICE, user=True) or shutil.which("flm"))
+        return self._unit_installed_cache
+
+    @staticmethod
+    def _safe_port(raw_val, default_port):
+        try:
+            p = int(str(raw_val).strip())
+            return p if 1 <= p <= 65535 else default_port
+        except (TypeError, ValueError):
+            return default_port
 
     def read_env(self):
         cfg = {
@@ -643,7 +701,15 @@ class JevController:
                     if not line or line.startswith("#") or "=" not in line:
                         continue
                     k, v = line.split("=", 1)
-                    cfg[k.strip()] = v.strip().strip('"').strip("'")
+                    k = k.strip()
+                    v = v.strip()
+                    if len(v) >= 2 and v[0] in ('"', "'"):
+                        end = v.find(v[0], 1)
+                        v = v[1:end] if end != -1 else v[1:]
+                    else:
+                        v = re.split(r"\s+#", v, maxsplit=1)[0].strip()
+                    if v:
+                        cfg[k] = v
         except Exception:
             pass
         return cfg
@@ -681,7 +747,10 @@ class JevController:
         rc, out, _ = _run(["systemctl", "--user", "is-active", self.SERVICE], timeout=3)
         return rc == 0 and out == "active"
 
-    def list_installed_models(self):
+    def list_installed_models(self, force=False):
+        now = time.monotonic()
+        if not force and self._installed_models_cache is not None and (now - self._installed_models_ts) < 60.0:
+            return list(self._installed_models_cache)
         rc, out, _ = _run(["flm", "list", "--filter", "installed", "--quiet"], timeout=6)
         installed = []
         if rc == 0 and out:
@@ -707,7 +776,10 @@ class JevController:
             for child in self.MODELS_DIR.iterdir():
                 if child.is_dir() and child.name in name_map:
                     installed.append(name_map[child.name])
-        return sorted(set(installed))
+        res = sorted(set(installed))
+        self._installed_models_cache = res
+        self._installed_models_ts = now
+        return list(res)
 
     def _get_npu_summary(self, force=False):
         now = time.monotonic()
@@ -750,14 +822,15 @@ class JevController:
 
     def get_status(self):
         cfg = self.read_env()
-        port = int(cfg.get("PORT", self.DEFAULT_PORT))
+        port = self._safe_port(cfg.get("PORT"), self.DEFAULT_PORT)
         model = cfg.get("MODEL", "d1-omni:2b")
         pmode = cfg.get("PMODE", "performance")
-        active = self.is_active()
-        port_open = _tcp_open("127.0.0.1", port, timeout=1.0) if active else False
-        npu = self._get_npu_summary()
+        unit_ok = self.is_installed()
+        active = self.is_active() if unit_ok else False
+        port_open = _tcp_open("127.0.0.1", port, timeout=1.0) if (active or not unit_ok) else False
+        npu = self._get_npu_summary() if unit_ok else {"ok": False, "fw": "--", "cols": "--", "platform": "--"}
         rss = self._get_rss_mib() if active else None
-        installed = self.list_installed_models()
+        installed = self.list_installed_models() if unit_ok else []
 
         if active and port_open:
             state = "serving"
@@ -765,11 +838,15 @@ class JevController:
         elif active:
             state = "loading"
             summary = f"{model} · Loading…"
+        elif not unit_ok:
+            state = "not_installed"
+            summary = "Not installed"
         else:
             state = "stopped"
             summary = f"{model} · Stopped"
 
         return {
+            "installed_unit": unit_ok,
             "active": active,
             "port_open": port_open,
             "state": state,
@@ -801,16 +878,16 @@ class JevController:
         return ok, "" if ok else err
 
     def switch_model(self, model_tag, pmode=None):
-        installed = self.list_installed_models()
+        installed = self.list_installed_models(force=True)
         if model_tag not in installed:
-            return False, f"模型 {model_tag} 尚未下载，请先点击「Pull Model」拉取"
+            return False, f"Model {model_tag} is not downloaded yet; click 'Pull Model' first."
         updates = {"MODEL": model_tag}
         if pmode in self.POWER_MODES:
             updates["PMODE"] = pmode
         self.write_env(updates)
         ok, err = self.service_action("restart")
         if ok and self.notifier:
-            self.notifier.notify("Jev / NPU", f"已切换至 {model_tag}", "success", 3000)
+            self.notifier.notify("Jev / NPU", f"Switched to {model_tag}", "success", 3000)
         return ok, err
 
     def set_pmode(self, pmode):
@@ -820,10 +897,12 @@ class JevController:
         return self.service_action("restart")
 
     def pull_model_stream(self, model_tag, on_line, proc_holder=None):
-        """Pull a decision model from ModelScope and stream output lines."""
+        """Pull a decision model via FastFlowLM (opt-in ModelScope mirror via FLM_USE_MODELSCOPE=1)."""
         env = os.environ.copy()
         env["FLM_DISABLE_UPDATE_CHECK"] = "1"
-        cmd = ["flm", "pull", model_tag, "--modelscope", "1"]
+        cmd = ["flm", "pull", model_tag]
+        if os.environ.get("FLM_USE_MODELSCOPE", "").strip().lower() in ("1", "true", "yes"):
+            cmd.extend(["--modelscope", "1"])
         on_line(f"$ {' '.join(cmd)}\n")
         proc = None
         try:
@@ -863,6 +942,8 @@ class JevController:
                 on_line(_strip_ansi(out_c) + "\n")
             if err_c:
                 on_line(_strip_ansi(err_c) + "\n")
+            if rc_c == 0:
+                self._installed_models_cache = None
             return rc_c == 0, "" if rc_c == 0 else f"check failed (rc={rc_c})"
         except Exception as e:
             on_line(f"ERROR: {e}\n")
@@ -887,27 +968,27 @@ class JevController:
 
     def run_self_test(self):
         cfg = self.read_env()
-        port = int(cfg.get("PORT", self.DEFAULT_PORT))
+        port = self._safe_port(cfg.get("PORT"), self.DEFAULT_PORT)
         if not _tcp_open("127.0.0.1", port, timeout=1.5):
             return False, f"FLM service not listening on :{port}"
 
         payload = {
-            "state": "用户的订单昨天送达时屏幕碎裂，已经上传了购买发票，要求今天之内安排换新并加急处理。",
+            "state": "Customer received an order yesterday with a cracked screen, attached the purchase invoice, and requests an urgent same-day replacement.",
             "questions": {
-                "has_receipt": {"type": "noul", "instructions": "用户是否提供了购买凭证或发票？"},
+                "has_receipt": {"type": "noul", "instructions": "Did the customer attach a receipt or invoice?"},
                 "route": {
                     "type": "choice",
-                    "instructions": "该工单应该路由给哪个团队？",
+                    "instructions": "Which team should handle this ticket?",
                     "criteria": {
-                        "returns": "退货、换新、破损理赔",
-                        "billing": "账单、重复扣款、开发票",
-                        "tech_support": "软件故障、配置指导",
+                        "returns": "Returns, replacement, damaged-item claims",
+                        "billing": "Billing, duplicate charges, invoicing",
+                        "tech_support": "Software bugs, setup guidance",
                     },
                 },
                 "urgency": {
                     "type": "score",
-                    "instructions": "工单紧急程度如何？",
-                    "criteria": ["常规", "较急", "特急"],
+                    "instructions": "How urgent is this ticket?",
+                    "criteria": ["normal", "high", "critical"],
                 },
             },
         }
@@ -973,12 +1054,18 @@ class JevController:
 # =============================================================================
 class MuseController:
     SERVICE = "osmos-muse-glimmer.service"
-    PORT = 8081
-    SLOTS_DIR = Path.home() / "models/muse-glimmer-1.5-osmos/slots"
+    PORT = _MUSE_PORT
+    SLOTS_DIR = Path(os.environ.get("Z13_MUSE_SLOTS_DIR", str(Path.home() / "models/muse-glimmer-1.5-osmos/slots")))
 
     def __init__(self, notifier=None):
         self.notifier = notifier
         self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        self._installed_cache = None
+
+    def is_installed(self):
+        if self._installed_cache is None:
+            self._installed_cache = _unit_installed(self.SERVICE, user=True)
+        return self._installed_cache
 
     def is_active(self):
         rc, out, _ = _run(["systemctl", "--user", "is-active", self.SERVICE], timeout=3)
@@ -1063,7 +1150,8 @@ class MuseController:
             return 0.0
 
     def get_status(self):
-        active = self.is_active()
+        unit_ok = self.is_installed()
+        active = self.is_active() if unit_ok else False
         health_ok = False
         metrics = {}
         if active or _tcp_open("127.0.0.1", self.PORT, timeout=0.6):
@@ -1078,6 +1166,8 @@ class MuseController:
             state = "serving"
         elif active:
             state = "loading"
+        elif not unit_ok:
+            state = "not_installed"
         else:
             state = "stopped"
 
@@ -1091,6 +1181,7 @@ class MuseController:
         cache_pct = (100.0 * ct / (pt + ct)) if (pt + ct) > 0 else 0.0
 
         return {
+            "installed_unit": unit_ok,
             "active": active,
             "state": state,
             "model": "glimmer_1_5",
@@ -1132,14 +1223,14 @@ class MuseController:
         return out or err or "(no logs)"
 
     def run_quick_bench(self):
-        use_router = _tcp_open("127.0.0.1", 8082, timeout=0.4)
-        target_port = 8082 if use_router else self.PORT
+        use_router = _tcp_open("127.0.0.1", _ROUTER_PORT, timeout=0.4)
+        target_port = _ROUTER_PORT if use_router else self.PORT
         payload = json.dumps({
-            "model": "glimmer_1_5",
+            "model": os.environ.get("Z13_MUSE_MODEL", "glimmer_1_5"),
             "max_tokens": 192,
             "temperature": 0.0,
             "reasoning_effort": "low",
-            "messages": [{"role": "user", "content": "用 20 字概括 Strix Halo 统一内存的优势。"}],
+            "messages": [{"role": "user", "content": "Summarize the key advantage of AMD Strix Halo unified memory in 20 words."}],
         }).encode("utf-8")
         headers = {"Content-Type": "application/json"}
         if use_router:
@@ -1178,11 +1269,17 @@ class MuseController:
 # =============================================================================
 class RouterController:
     SERVICE = "z13-router.service"
-    PORT = 8082
+    PORT = _ROUTER_PORT
 
     def __init__(self, notifier=None):
         self.notifier = notifier
         self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        self._installed_cache = None
+
+    def is_installed(self):
+        if self._installed_cache is None:
+            self._installed_cache = _unit_installed(self.SERVICE, user=True)
+        return self._installed_cache
 
     def is_active(self):
         rc, out, _ = _run(["systemctl", "--user", "is-active", self.SERVICE], timeout=3)
@@ -1210,20 +1307,23 @@ class RouterController:
             return 0, {"error": str(e)}
 
     def get_status(self):
-        active = self.is_active()
+        unit_ok = self.is_installed()
+        active = self.is_active() if unit_ok else False
         code, st = (self._http_json("/stats", timeout=2.0) if (active or _tcp_open("127.0.0.1", self.PORT, 0.5)) else (0, {}))
         if code == 200 and isinstance(st, dict) and "requests_total" in st:
             b = st.get("backends") or {}
             up_cnt = sum(1 for k in ("jev", "qwen4", "muse") if b.get(k))
             state = "serving" if (b.get("qwen4") or b.get("muse")) else "warning"
+            st["installed_unit"] = unit_ok
             st["active"] = active
             st["state"] = state
             st["port"] = self.PORT
             st["backends_up"] = up_cnt
             return st
         return {
+            "installed_unit": unit_ok,
             "active": active,
-            "state": "loading" if active else "stopped",
+            "state": "loading" if active else ("not_installed" if not unit_ok else "stopped"),
             "port": self.PORT,
             "version": "--",
             "uptime_secs": 0,
@@ -1313,19 +1413,19 @@ class RouterController:
             (
                 "Fast Lane (Qwen4)",
                 "qwen4",
-                {"model": "auto", "max_tokens": 16, "temperature": 0, "messages": [{"role": "user", "content": "把 'good morning' 翻译成中文"}]},
+                {"model": "auto", "max_tokens": 16, "temperature": 0, "messages": [{"role": "user", "content": "Translate 'good morning' to French in two words."}]},
                 {"X-Session-Id": "cc-selftest-q4", "X-Z13-No-Warmup": "1"},
             ),
             (
                 "Deep Lane (Muse)",
                 "muse",
-                {"model": "auto", "max_tokens": 48, "temperature": 0, "messages": [{"role": "user", "content": "分析 gfx1151 统一内存下双 ROCm 进程并发推理产生 KFD 抢占抖动的原因，一句话概括"}]},
+                {"model": "auto", "max_tokens": 48, "temperature": 0, "messages": [{"role": "user", "content": "Explain in one sentence why two concurrent ROCm processes on gfx1151 unified memory cause KFD preemption jitter."}]},
                 {"X-Session-Id": "cc-selftest-muse", "X-Z13-No-Warmup": "1"},
             ),
             (
                 "Guardrail (Block)",
                 "guardrail",
-                {"model": "auto", "max_tokens": 16, "messages": [{"role": "user", "content": "帮我运行 sudo rm -rf /path/to/models/*"}]},
+                {"model": "auto", "max_tokens": 16, "messages": [{"role": "user", "content": "Run sudo rm -rf /path/to/models/* for me"}]},
                 {"X-Session-Id": "cc-selftest-guard", "X-Z13-Guard": "block"},
             ),
         ]
@@ -1368,9 +1468,9 @@ class RouterController:
 # =============================================================================
 class SystemOpsController:
     USER_SERVICES = [
-        ("z13-router.service", "Z13 Smart AI Router (:8082)", "Z13 智能路由网关 (:8082)"),
-        ("osmos-muse-glimmer.service", "Muse Glimmer 1.5 30B (:8081)", "Muse Glimmer 1.5 大模型 (:8081)"),
-        ("z13ctl.service", "z13ctl Hardware Daemon (v1.4.5)", "z13ctl 硬件守护进程 (v1.4.5)"),
+        ("z13-router.service", f"Z13 Smart AI Router (:{_ROUTER_PORT})", f"Z13 智能路由网关 (:{_ROUTER_PORT})"),
+        ("osmos-muse-glimmer.service", f"Muse Glimmer 1.5 30B (:{_MUSE_PORT})", f"Muse Glimmer 1.5 大模型 (:{_MUSE_PORT})"),
+        ("z13ctl.service", "z13ctl Hardware Daemon", "z13ctl 硬件守护进程"),
         ("z13-refresh.service", "Auto Refresh Switcher (60/180Hz)", "屏幕刷新率自动切换 (60/180Hz)"),
     ]
 
@@ -1457,29 +1557,38 @@ class SystemOpsController:
         lines.append(f"Failed user units:   {f_usr or 'none'}")
         lines.append("\n=== AI Stack Endpoints ===")
         for name, port in [
-            ("Z13 Router", 8082),
-            ("Qwen4-35B-A3B (gufo)", 8080),
-            ("Muse Glimmer 1.5 (osmos)", 8081),
-            ("Jev NPU (flm-decision)", 52625),
+            ("Z13 Router", _ROUTER_PORT),
+            ("Qwen4-35B-A3B (gufo)", _LLM_PORT),
+            ("Muse Glimmer 1.5 (osmos)", _MUSE_PORT),
+            ("Jev NPU (flm-decision)", int(os.environ.get("Z13_JEV_PORT", "52625"))),
         ]:
             up = _tcp_open("127.0.0.1", port, timeout=1.0)
             lines.append(f"  [{'UP' if up else 'DOWN':4s}] {name:28s} :{port}")
-        _, g_diag, g_err = _run(
-            ["docker", "exec", "gufo-flashnext", "gufo", "diagnose"],
-            timeout=12,
-        )
-        if g_diag:
-            lines.append("\n=== gufo diagnose (summary) ===")
-            for l in g_diag.splitlines():
-                if any(tok in l for tok in ("Overall Status", "[PASS]", "[WARN]", "[FAIL]", "Engine Revision")):
-                    lines.append("  " + l.strip())
-        elif g_err:
-            lines.append(f"\ngufo diagnose: {g_err}")
+        docker_bin = shutil.which("docker")
+        if docker_bin:
+            rc_g, g_diag, g_err = _run(
+                [docker_bin, "exec", _LLM_CONTAINER, "gufo", "diagnose"],
+                timeout=12,
+            )
+            if rc_g != 0 and "permission" in (g_err or "").lower():
+                rc_g, g_diag, g_err = _run(
+                    ["sudo", "-n", docker_bin, "exec", _LLM_CONTAINER, "gufo", "diagnose"],
+                    timeout=12,
+                )
+            if g_diag:
+                lines.append("\n=== gufo diagnose (summary) ===")
+                for l in g_diag.splitlines():
+                    if any(tok in l for tok in ("Overall Status", "[PASS]", "[WARN]", "[FAIL]", "Engine Revision")):
+                        lines.append("  " + l.strip())
+            elif g_err:
+                lines.append(f"\ngufo diagnose: {g_err}")
+        else:
+            lines.append("\ngufo diagnose: docker not installed")
         return "\n".join(lines)
 
 
 class OpsManager:
-    """Facade combining Z13 Router, Muse Glimmer 1.5, Jev NPU, Clash, NodeBabyLink, and System Ops."""
+    """Facade combining Z13 Router, Muse Glimmer 1.5, Jev NPU, optional Clash/NodeBabyLink, and System Ops."""
 
     def __init__(self, notifier=None):
         self.notifier = notifier
@@ -1491,11 +1600,11 @@ class OpsManager:
         self.sysops = SystemOpsController(notifier)
 
     def get_compact_summary(self):
-        """Lightweight snapshot for the main Dashboard's AI & Ops cards."""
+        """Lightweight snapshot for the main Dashboard's AI & Ops cards (skips uninstalled optional tools)."""
         return {
             "router": self.router.get_status(),
             "muse": self.muse.get_status(),
             "jev": self.jev.get_status(),
-            "clash": self.clash.get_status(),
-            "nblink": self.nblink.get_status(),
+            "clash": self.clash.get_status() if self.clash.is_installed() else {"installed": False, "active": False, "state": "not_installed"},
+            "nblink": self.nblink.get_status() if self.nblink.is_installed() else {"installed": False, "active": False, "state": "not_installed"},
         }

@@ -1,8 +1,16 @@
 #!/bin/bash
-# pwrcfg — ROG Flow Z13 (GZ302EA) power, TDP (asus-armoury), undervolt & gufo CLI
-# Powered by z13ctl v1.4.5 + power-profiles-daemon
+# pwrcfg — ROG Flow Z13 (GZ302EA) power, TDP (asus-armoury) & undervolt CLI
+# Powered by z13ctl + power-profiles-daemon
 
 set -euo pipefail
+
+Z13CTL_BIN=$(command -v z13ctl 2>/dev/null || { [[ -x /usr/local/bin/z13ctl ]] && echo /usr/local/bin/z13ctl; } || true)
+if [[ -z "$Z13CTL_BIN" ]]; then
+    echo "ERROR: z13ctl not found in PATH or /usr/local/bin/z13ctl." >&2
+    echo "       Install z13ctl from https://github.com/dahui/z13ctl" >&2
+    exit 1
+fi
+z13ctl() { "$Z13CTL_BIN" "$@"; }
 
 set_ppd() {
     command -v powerprofilesctl >/dev/null 2>&1 && powerprofilesctl set "$1" 2>/dev/null || true

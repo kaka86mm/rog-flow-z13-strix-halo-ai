@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
-Strix Halo Command Center — Precision Adaptive Edition (v8.8.0)
+Strix Halo Command Center — Precision Adaptive Edition (v8.8.3)
 Unified Dashboard and System Tray Controller for ASUS ROG Flow Z13 (GZ302EA).
-Native z13ctl v1.4.5 (asus-armoury) + gufo v0.43+ DFlash2 + Ops Maintenance +
+Native z13ctl (asus-armoury) + gufo DFlash2 + libosmos Muse + Ops Maintenance +
 Auto System Light/Dark Theme + Live Bilingual (简体中文 / English) UI.
 """
 import os
@@ -69,13 +69,13 @@ def _load_version():
             return v
     except Exception:
         pass
-    return "8.8.0"
+    return "8.8.3"
 
 
 TRAY_ICON_SIZE = 24
 VERSION = _load_version()
 
-DASHBOARD_WINDOW_TITLE = "Strix Halo Dashboard"
+DASHBOARD_WINDOW_TITLE = "Strix Halo Command Center"
 DASHBOARD_WINDOW_ROLE = "strix-halo-dashboard"
 RGB_COLOR_PRESETS = [
     ("Ice", "7FDBFF"),
@@ -1109,86 +1109,88 @@ class DashboardWindow(QWidget):
         self._ops_cards["jev"] = (jev_pill, jev_sub, jev_rst_btn)
         root.addWidget(c_jev)
 
-        # Card 3: Clash (Mihomo)
-        c_cl, v_cl = self._make_card(compact=True)
-        v_cl.setSpacing(7)
-        ch = QHBoxLayout()
-        cname = self._bind(QLabel(self._t("svc_clash")), "svc_clash")
-        cname.setObjectName("svc_name")
-        ch.addWidget(cname)
-        cl_pill = QLabel(self._t("st_checking"))
-        cl_pill.setObjectName("status_pill")
-        cl_pill.setFixedHeight(21)
-        ch.addWidget(cl_pill)
-        cl_sub = QLabel(":7897")
-        cl_sub.setObjectName("svc_sub")
-        cl_sub.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        ch.addWidget(cl_sub, 1)
-        v_cl.addLayout(ch)
+        # Optional Card 3: Clash (Mihomo) — shown only when installed on this host
+        if self.ops.clash.is_installed():
+            c_cl, v_cl = self._make_card(compact=True)
+            v_cl.setSpacing(7)
+            ch = QHBoxLayout()
+            cname = self._bind(QLabel(self._t("svc_clash")), "svc_clash")
+            cname.setObjectName("svc_name")
+            ch.addWidget(cname)
+            cl_pill = QLabel(self._t("st_checking"))
+            cl_pill.setObjectName("status_pill")
+            cl_pill.setFixedHeight(21)
+            ch.addWidget(cl_pill)
+            cl_sub = QLabel(":7897")
+            cl_sub.setObjectName("svc_sub")
+            cl_sub.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            ch.addWidget(cl_sub, 1)
+            v_cl.addLayout(ch)
 
-        cb = QHBoxLayout()
-        cb.setSpacing(5)
-        for mode in ("rule", "global", "direct"):
-            mk = f"mode_{mode}"
-            mb = self._bind(_icon_btn(self._t(mk), "action_btn", height=26, checkable=True, mode=self._theme_mode), mk)
-            mb.setMinimumWidth(54)
-            mb.clicked.connect(lambda _, m=mode: self._clash_quick_mode(m))
-            self._clash_mode_btns[mode] = mb
-            cb.addWidget(mb)
-        cb.addStretch()
-        cl_mgr_btn = self._bind(_icon_btn(self._t("btn_nodes"), "action_btn", "globe", "muted", height=26, mode=self._theme_mode), "btn_nodes")
-        cl_mgr_btn.clicked.connect(lambda: self._open_ops_center(2))
-        cl_log_btn = self._bind(_icon_btn(self._t("btn_logs"), "action_btn", "terminal", "muted", height=26, mode=self._theme_mode), "btn_logs")
-        cl_log_btn.clicked.connect(
-            lambda: OpsLogsDialog(
-                "Clash Logs (verge-mihomo)", self.ops.clash.get_logs, theme_watcher=self._theme_watcher, i18n=self._i18n
-            ).exec()
-        )
-        cl_rst_btn = self._bind(_icon_btn(self._t("btn_restart"), "sky_btn", "refresh", "sky", height=26, mode=self._theme_mode), "btn_restart")
-        cl_rst_btn.clicked.connect(lambda: self._ops_quick_restart("clash"))
-        cb.addWidget(cl_mgr_btn)
-        cb.addWidget(cl_log_btn)
-        cb.addWidget(cl_rst_btn)
-        v_cl.addLayout(cb)
-        self._ops_cards["clash"] = (cl_pill, cl_sub, cl_rst_btn)
-        root.addWidget(c_cl)
+            cb = QHBoxLayout()
+            cb.setSpacing(5)
+            for mode in ("rule", "global", "direct"):
+                mk = f"mode_{mode}"
+                mb = self._bind(_icon_btn(self._t(mk), "action_btn", height=26, checkable=True, mode=self._theme_mode), mk)
+                mb.setMinimumWidth(54)
+                mb.clicked.connect(lambda _, m=mode: self._clash_quick_mode(m))
+                self._clash_mode_btns[mode] = mb
+                cb.addWidget(mb)
+            cb.addStretch()
+            cl_mgr_btn = self._bind(_icon_btn(self._t("btn_nodes"), "action_btn", "globe", "muted", height=26, mode=self._theme_mode), "btn_nodes")
+            cl_mgr_btn.clicked.connect(lambda: self._open_ops_center("clash"))
+            cl_log_btn = self._bind(_icon_btn(self._t("btn_logs"), "action_btn", "terminal", "muted", height=26, mode=self._theme_mode), "btn_logs")
+            cl_log_btn.clicked.connect(
+                lambda: OpsLogsDialog(
+                    "Clash Logs (verge-mihomo)", self.ops.clash.get_logs, theme_watcher=self._theme_watcher, i18n=self._i18n
+                ).exec()
+            )
+            cl_rst_btn = self._bind(_icon_btn(self._t("btn_restart"), "sky_btn", "refresh", "sky", height=26, mode=self._theme_mode), "btn_restart")
+            cl_rst_btn.clicked.connect(lambda: self._ops_quick_restart("clash"))
+            cb.addWidget(cl_mgr_btn)
+            cb.addWidget(cl_log_btn)
+            cb.addWidget(cl_rst_btn)
+            v_cl.addLayout(cb)
+            self._ops_cards["clash"] = (cl_pill, cl_sub, cl_rst_btn)
+            root.addWidget(c_cl)
 
-        # Card 4: NodeBabyLink / 节点小宝
-        c_nb, v_nb = self._make_card(compact=True)
-        v_nb.setSpacing(7)
-        nh = QHBoxLayout()
-        nname = self._bind(QLabel(self._t("svc_nblink")), "svc_nblink")
-        nname.setObjectName("svc_name")
-        nh.addWidget(nname)
-        nb_pill = QLabel(self._t("st_checking"))
-        nb_pill.setObjectName("status_pill")
-        nb_pill.setFixedHeight(21)
-        nh.addWidget(nb_pill)
-        nb_sub = QLabel("--")
-        nb_sub.setObjectName("svc_sub")
-        nb_sub.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        nh.addWidget(nb_sub, 1)
-        v_nb.addLayout(nh)
+        # Optional Card 4: NodeBabyLink Mesh — shown only when installed on this host
+        if self.ops.nblink.is_installed():
+            c_nb, v_nb = self._make_card(compact=True)
+            v_nb.setSpacing(7)
+            nh = QHBoxLayout()
+            nname = self._bind(QLabel(self._t("svc_nblink")), "svc_nblink")
+            nname.setObjectName("svc_name")
+            nh.addWidget(nname)
+            nb_pill = QLabel(self._t("st_checking"))
+            nb_pill.setObjectName("status_pill")
+            nb_pill.setFixedHeight(21)
+            nh.addWidget(nb_pill)
+            nb_sub = QLabel("--")
+            nb_sub.setObjectName("svc_sub")
+            nb_sub.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            nh.addWidget(nb_sub, 1)
+            v_nb.addLayout(nh)
 
-        nb_b = QHBoxLayout()
-        nb_b.setSpacing(6)
-        nb_diag_btn = self._bind(_icon_btn(self._t("btn_diagnose"), "emerald_btn", "link", "emerald", height=26, mode=self._theme_mode), "btn_diagnose")
-        nb_diag_btn.clicked.connect(lambda: self._open_ops_center(3))
-        nb_log_btn = self._bind(_icon_btn(self._t("btn_clean_logs"), "action_btn", "terminal", "muted", height=26, mode=self._theme_mode), "btn_clean_logs")
-        nb_log_btn.clicked.connect(
-            lambda: OpsLogsDialog(
-                self._t("logs_nb_title"), self.ops.nblink.get_logs, theme_watcher=self._theme_watcher, i18n=self._i18n
-            ).exec()
-        )
-        nb_rst_btn = self._bind(_icon_btn(self._t("btn_restart"), "sky_btn", "refresh", "sky", height=26, mode=self._theme_mode), "btn_restart")
-        nb_rst_btn.clicked.connect(lambda: self._ops_quick_restart("nblink"))
-        nb_b.addWidget(nb_diag_btn)
-        nb_b.addStretch()
-        nb_b.addWidget(nb_log_btn)
-        nb_b.addWidget(nb_rst_btn)
-        v_nb.addLayout(nb_b)
-        self._ops_cards["nblink"] = (nb_pill, nb_sub, nb_rst_btn)
-        root.addWidget(c_nb)
+            nb_b = QHBoxLayout()
+            nb_b.setSpacing(6)
+            nb_diag_btn = self._bind(_icon_btn(self._t("btn_diagnose"), "emerald_btn", "link", "emerald", height=26, mode=self._theme_mode), "btn_diagnose")
+            nb_diag_btn.clicked.connect(lambda: self._open_ops_center("nblink"))
+            nb_log_btn = self._bind(_icon_btn(self._t("btn_clean_logs"), "action_btn", "terminal", "muted", height=26, mode=self._theme_mode), "btn_clean_logs")
+            nb_log_btn.clicked.connect(
+                lambda: OpsLogsDialog(
+                    self._t("logs_nb_title"), self.ops.nblink.get_logs, theme_watcher=self._theme_watcher, i18n=self._i18n
+                ).exec()
+            )
+            nb_rst_btn = self._bind(_icon_btn(self._t("btn_restart"), "sky_btn", "refresh", "sky", height=26, mode=self._theme_mode), "btn_restart")
+            nb_rst_btn.clicked.connect(lambda: self._ops_quick_restart("nblink"))
+            nb_b.addWidget(nb_diag_btn)
+            nb_b.addStretch()
+            nb_b.addWidget(nb_log_btn)
+            nb_b.addWidget(nb_rst_btn)
+            v_nb.addLayout(nb_b)
+            self._ops_cards["nblink"] = (nb_pill, nb_sub, nb_rst_btn)
+            root.addWidget(c_nb)
 
         full_btn = self._bind(
             _icon_btn(self._t("btn_open_ops_full"), "primary_btn", "wrench", "accent", height=32, mode=self._theme_mode),
@@ -1440,23 +1442,28 @@ class DashboardWindow(QWidget):
         Thread(target=work, daemon=True).start()
 
     def _ops_quick_restart(self, key):
-        if self.ops is None or key in self._ops_busy:
+        if self.ops is None or key in self._ops_busy or key not in self._ops_cards:
             return
+        cur = (self._last_ops_summary or {}).get(key) or {}
+        st = cur.get("state", "stopped")
+        if st == "not_installed":
+            return
+        action = "restart" if st in ("serving", "warning", "loading") else "start"
         self._ops_busy.add(key)
         pill, _, rst_btn = self._ops_cards[key]
         rst_btn.setEnabled(False)
-        _set_pill(pill, self._t("st_restarting"), "loading")
+        _set_pill(pill, self._t("st_restarting" if action == "restart" else "st_starting"), "loading")
 
         def work():
             try:
                 if key == "router":
-                    self.ops.router.service_action("restart")
+                    self.ops.router.service_action(action)
                 elif key == "jev":
-                    self.ops.jev.service_action("restart")
+                    self.ops.jev.service_action(action)
                 elif key == "clash":
-                    self.ops.clash.service_action("restart")
+                    self.ops.clash.service_action(action)
                 elif key == "nblink":
-                    self.ops.nblink.service_action("restart")
+                    self.ops.nblink.service_action(action)
             except Exception:
                 pass
             finally:
@@ -1492,41 +1499,69 @@ class DashboardWindow(QWidget):
         if "router" not in self._ops_busy and "rtr_test" not in self._ops_busy and "router" in self._ops_cards:
             pill, sub, rst_btn = self._ops_cards["router"]
             st = rtr.get("state", "stopped")
-            st_lbl = self._t("st_degraded") if st == "warning" else (self._t(f"st_{st}") if st in ("serving", "loading", "stopped") else st.title())
+            installed = st != "not_installed"
+            st_lbl = (
+                self._t("st_not_installed") if not installed
+                else self._t("st_degraded") if st == "warning"
+                else (self._t(f"st_{st}") if st in ("serving", "loading", "stopped") else st.title())
+            )
             b_up = rtr.get("backends_up", 0)
-            _set_pill(pill, f"{st_lbl} · {b_up}/3" if st in ("serving", "warning") else st_lbl, st)
+            _set_pill(pill, f"{st_lbl} · {b_up}/3" if st in ("serving", "warning") else st_lbl, "stopped" if not installed else st)
             sub.setText(
-                f":8082 · Q4:{rtr.get('routed_qwen4', 0)} M:{rtr.get('routed_muse', 0)} · warm:{rtr.get('warmups_ok', 0)}"
+                f":{rtr.get('port', 8082)} · Q4:{rtr.get('routed_qwen4', 0)} M:{rtr.get('routed_muse', 0)} · warm:{rtr.get('warmups_ok', 0)}"
+                if installed else self._t("st_not_installed")
             )
             running = st in ("serving", "warning", "loading")
             if hasattr(self, "_rtr_test_btn"):
                 _set_btn_style(self._rtr_test_btn, "action_btn", running, "zap", "emerald" if running else "dim", 11, self._theme_mode)
-            _set_btn_style(rst_btn, "sky_btn" if running else "emerald_btn", True, "refresh" if running else "play", "sky" if running else "emerald", 11, self._theme_mode)
+            _set_btn_style(
+                rst_btn,
+                "sky_btn" if running else ("emerald_btn" if installed else "action_btn"),
+                installed,
+                "refresh" if running else "play",
+                "sky" if running else ("emerald" if installed else "dim"),
+                11,
+                self._theme_mode,
+            )
             rst_btn.setText(self._t("btn_restart" if running else "btn_start"))
 
         muse = summary.get("muse") or {}
         if "muse" not in self._ops_busy and "muse" in self._ops_cards:
             pill, sub, _ = self._ops_cards["muse"]
             st = muse.get("state", "stopped")
-            st_lbl = self._t(f"st_{st}") if st in ("serving", "loading", "stopped") else st.title()
-            _set_pill(pill, f"{st_lbl} · 1M" if st == "serving" else st_lbl, st)
+            installed = st != "not_installed"
+            st_lbl = self._t("st_not_installed") if not installed else (self._t(f"st_{st}") if st in ("serving", "loading", "stopped") else st.title())
+            _set_pill(pill, f"{st_lbl} · 1M" if st == "serving" else st_lbl, "stopped" if not installed else st)
             dtps = f" · {muse['decode_tps']:.0f}t/s" if muse.get("decode_tps") else ""
-            sub.setText(f"glimmer_1_5 · :8081 · hit {muse.get('cache_hit_pct', 0):.0f}%{dtps}")
+            sub.setText(f"glimmer_1_5 · :{muse.get('port', 8081)} · hit {muse.get('cache_hit_pct', 0):.0f}%{dtps}" if installed else self._t("st_not_installed"))
             if hasattr(self, "_muse_btns"):
                 s_b, st_b, r_b = self._muse_btns
-                sync_service_buttons(s_b, st_b, r_b, st, mode=self._theme_mode, busy=False, compact=True)
+                if not installed:
+                    for b in (s_b, st_b, r_b):
+                        b.setEnabled(False)
+                else:
+                    sync_service_buttons(s_b, st_b, r_b, st, mode=self._theme_mode, busy=False, compact=True)
 
         jev = summary.get("jev") or {}
         if "jev" not in self._ops_busy and "jev" in self._ops_cards:
             pill, sub, rst_btn = self._ops_cards["jev"]
             st = jev.get("state", "stopped")
-            st_lbl = self._t(f"st_{st}") if st in ("serving", "loading", "stopped") else st.title()
-            _set_pill(pill, st_lbl, st)
-            sub.setText(f"{jev.get('model', '--')} · :{jev.get('port', 52625)} · {jev.get('npu_platform', 'npu')}")
+            installed = st != "not_installed"
+            st_lbl = self._t("st_not_installed") if not installed else (self._t(f"st_{st}") if st in ("serving", "loading", "stopped") else st.title())
+            _set_pill(pill, st_lbl, "stopped" if not installed else st)
+            sub.setText(f"{jev.get('model', '--')} · :{jev.get('port', 52625)} · {jev.get('npu_platform', 'npu')}" if installed else self._t("st_not_installed"))
             running = st in ("serving", "loading")
             if hasattr(self, "_jev_test_btn"):
                 _set_btn_style(self._jev_test_btn, "emerald_btn" if running else "action_btn", running, "zap", "emerald", 11, self._theme_mode)
-            _set_btn_style(rst_btn, "sky_btn" if running else "emerald_btn", True, "refresh" if running else "play", "sky" if running else "emerald", 11, self._theme_mode)
+            _set_btn_style(
+                rst_btn,
+                "sky_btn" if running else ("emerald_btn" if installed else "action_btn"),
+                installed,
+                "refresh" if running else "play",
+                "sky" if running else ("emerald" if installed else "dim"),
+                11,
+                self._theme_mode,
+            )
             rst_btn.setText(self._t("btn_restart" if running else "btn_start"))
 
         clash = summary.get("clash") or {}
@@ -1583,7 +1618,13 @@ class DashboardWindow(QWidget):
             btn.setEnabled(power_available)
         self._od_btn.setEnabled(power_available)
         self._bs_btn.setEnabled(power_available)
-        self._hz_btn.setEnabled(bool(self.display and self.display.available))
+        disp_avail = bool(self.display and self.display.available)
+        self._hz_btn.setEnabled(disp_avail)
+        if not disp_avail:
+            self._hz_btn.setText("--Hz")
+            self.stat_disp.setCursor(Qt.CursorShape.ArrowCursor)
+        else:
+            self.stat_disp.setCursor(Qt.CursorShape.PointingHandCursor)
 
         self.curve_input.setEnabled(power_available)
         self._fan_apply_btn.setEnabled(power_available)
@@ -1908,7 +1949,7 @@ class CommandCenterApp(QSystemTrayIcon):
             a = QAction(lbl, profiles_menu)
             a.setCheckable(True)
             a.setChecked(self.power.current_profile == code)
-            a.triggered.connect(lambda _, c=code: self.power.set_profile(c))
+            a.triggered.connect(lambda _, c=code: self.dashboard._set_profile(c))
             profile_group.addAction(a)
             profiles_menu.addAction(a)
         profiles_menu.setEnabled(power_available)
@@ -2080,62 +2121,68 @@ class CommandCenterApp(QSystemTrayIcon):
         guard_act.triggered.connect(lambda c: self.power.set_auto_stop_llm(c))
         ai_menu.addAction(guard_act)
 
-        # --- 3. Network & System (Clash + NodeBabyLink + System Health) ---
+        # --- 3. Network & System (Optional Clash / NodeBabyLink + System Health) ---
         net_menu = self.menu.addMenu(svg_icon("globe", ic_s, 14), self._t("menu_net_sys"))
+        has_optional_net = False
 
-        clash_c = self._ops_cache.get("clash") or {}
-        cm = clash_c.get("mode") or ""
-        cm_lbl = self._t(f"mode_{cm}") if cm in ("rule", "global", "direct") else cm.title()
-        clash_sum = (
-            f"{cm_lbl} · :{clash_c.get('mixed_port', 7897)}"
-            if clash_c.get("active")
-            else (self._t("st_stopped") if clash_c else "…")
-        )
-        clash_sub = net_menu.addMenu(f"{self._t('tab_clash')} ({clash_sum})")
-        clash_sub.addAction(self._t("menu_clash_manage")).triggered.connect(lambda _=False: self._show_ops_center(2))
-        for m in ("rule", "global", "direct"):
-            ma = QAction(f"{self._t('lbl_mode')}: {self._t(f'mode_{m}')}", clash_sub)
-            ma.setCheckable(True)
-            ma.setChecked(clash_c.get("mode") == m)
-            ma.triggered.connect(
-                lambda _, mode=m: self._run_bg_action(lambda: self.ops.clash.set_mode(mode))
+        if self.ops.clash.is_installed():
+            has_optional_net = True
+            clash_c = self._ops_cache.get("clash") or {}
+            cm = clash_c.get("mode") or ""
+            cm_lbl = self._t(f"mode_{cm}") if cm in ("rule", "global", "direct") else cm.title()
+            clash_sum = (
+                f"{cm_lbl} · :{clash_c.get('mixed_port', 7897)}"
+                if clash_c.get("active")
+                else (self._t("st_stopped") if clash_c else "…")
             )
-            clash_sub.addAction(ma)
-        clash_sub.addSeparator()
-        clash_sub.addAction(self._t("btn_reload_yaml")).triggered.connect(
-            lambda _=False: self._run_bg_action(self.ops.clash.reload_config)
-        )
-        clash_sub.addAction(self._t("btn_flush_cache")).triggered.connect(
-            lambda _=False: self._run_bg_action(self.ops.clash.flush_caches_and_conns)
-        )
-        clash_sub.addAction(self._t("btn_open_verge")).triggered.connect(lambda _=False: self.ops.clash.launch_gui())
-        clash_sub.addAction(self._t("btn_restart")).triggered.connect(
-            lambda _=False: self._run_bg_action(lambda: self.ops.clash.service_action("restart"))
-        )
+            clash_sub = net_menu.addMenu(f"{self._t('tab_clash')} ({clash_sum})")
+            clash_sub.addAction(self._t("menu_clash_manage")).triggered.connect(lambda _=False: self._show_ops_center("clash"))
+            for m in ("rule", "global", "direct"):
+                ma = QAction(f"{self._t('lbl_mode')}: {self._t(f'mode_{m}')}", clash_sub)
+                ma.setCheckable(True)
+                ma.setChecked(clash_c.get("mode") == m)
+                ma.triggered.connect(
+                    lambda _, mode=m: self._run_bg_action(lambda: self.ops.clash.set_mode(mode))
+                )
+                clash_sub.addAction(ma)
+            clash_sub.addSeparator()
+            clash_sub.addAction(self._t("btn_reload_yaml")).triggered.connect(
+                lambda _=False: self._run_bg_action(self.ops.clash.reload_config)
+            )
+            clash_sub.addAction(self._t("btn_flush_cache")).triggered.connect(
+                lambda _=False: self._run_bg_action(self.ops.clash.flush_caches_and_conns)
+            )
+            clash_sub.addAction(self._t("btn_open_verge")).triggered.connect(lambda _=False: self.ops.clash.launch_gui())
+            clash_sub.addAction(self._t("btn_restart")).triggered.connect(
+                lambda _=False: self._run_bg_action(lambda: self.ops.clash.service_action("restart"))
+            )
 
-        nb_c = self._ops_cache.get("nblink") or {}
-        nb_st = nb_c.get("state")
-        if nb_st == "warning":
-            nb_sum = f"{self._t('st_frozen')} · {nb_c.get('vpn_ip', '--')}"
-        elif nb_st == "serving":
-            nb_sum = f"{self._t('st_online')} · {nb_c.get('vpn_ip', '--')}"
-        elif nb_st:
-            nb_sum = self._t("st_stopped")
-        else:
-            nb_sum = "…"
-        nb_sub = net_menu.addMenu(f"{self._t('svc_nblink')} ({nb_sum})")
-        nb_sub.addAction(self._t("menu_nb_diag")).triggered.connect(lambda _=False: self._show_ops_center(3))
-        nb_sub.addAction(self._t("btn_clean_logs")).triggered.connect(
-            lambda _=False: OpsLogsDialog(
-                self._t("logs_nb_title"), self.ops.nblink.get_logs, theme_watcher=self.theme_watcher, i18n=self.i18n
-            ).exec()
-        )
-        nb_sub.addAction(self._t("btn_restart")).triggered.connect(
-            lambda _=False: self._run_bg_action(lambda: self.ops.nblink.service_action("restart"))
-        )
+        if self.ops.nblink.is_installed():
+            has_optional_net = True
+            nb_c = self._ops_cache.get("nblink") or {}
+            nb_st = nb_c.get("state")
+            if nb_st == "warning":
+                nb_sum = f"{self._t('st_frozen')} · {nb_c.get('vpn_ip', '--')}"
+            elif nb_st == "serving":
+                nb_sum = f"{self._t('st_online')} · {nb_c.get('vpn_ip', '--')}"
+            elif nb_st:
+                nb_sum = self._t("st_stopped")
+            else:
+                nb_sum = "…"
+            nb_sub = net_menu.addMenu(f"{self._t('svc_nblink')} ({nb_sum})")
+            nb_sub.addAction(self._t("menu_nb_diag")).triggered.connect(lambda _=False: self._show_ops_center("nblink"))
+            nb_sub.addAction(self._t("btn_clean_logs")).triggered.connect(
+                lambda _=False: OpsLogsDialog(
+                    self._t("logs_nb_title"), self.ops.nblink.get_logs, theme_watcher=self.theme_watcher, i18n=self.i18n
+                ).exec()
+            )
+            nb_sub.addAction(self._t("btn_restart")).triggered.connect(
+                lambda _=False: self._run_bg_action(lambda: self.ops.nblink.service_action("restart"))
+            )
 
-        net_menu.addSeparator()
-        net_menu.addAction(self._t("menu_sys_health")).triggered.connect(lambda _=False: self._show_ops_center(4))
+        if has_optional_net:
+            net_menu.addSeparator()
+        net_menu.addAction(self._t("menu_sys_health")).triggered.connect(lambda _=False: self._show_ops_center("sys"))
 
         self.menu.addSeparator()
         lang_menu = self.menu.addMenu(svg_icon("globe", ic_m, 14), self._t("menu_lang"))
@@ -2194,7 +2241,6 @@ class CommandCenterApp(QSystemTrayIcon):
                 QTimer.singleShot(50, self._show_dashboard)
 
     def update_icon(self):
-        assets = Path(__file__).resolve().parent.parent / "assets"
         batt = self.power.get_battery_info()
         if not self.power.available:
             icon_name = "battery" if batt.get("plugged") is False else "ac"
@@ -2208,18 +2254,6 @@ class CommandCenterApp(QSystemTrayIcon):
                 "gaming": "profile-g",
                 "maximum": "profile-g",
             }.get(self.power.current_profile, "profile-b")
-
-        icon_path = assets / f"{icon_name}.svg"
-        if QSvgRenderer is not None and icon_path.exists():
-            renderer = QSvgRenderer(str(icon_path))
-            if renderer.isValid():
-                pixmap = QPixmap(TRAY_ICON_SIZE, TRAY_ICON_SIZE)
-                pixmap.fill(Qt.GlobalColor.transparent)
-                painter = QPainter(pixmap)
-                renderer.render(painter)
-                painter.end()
-                self.setIcon(QIcon(pixmap))
-                return
 
         label = {"battery": "B", "ac": "A", "profile-b": "B", "profile-p": "P", "profile-g": "G"}.get(icon_name, "Z")
         color = {"profile-p": "#F43F5E", "profile-g": "#FB923C", "battery": "#38BDF8", "ac": "#34D399"}.get(icon_name, "#94A3B8")
@@ -2248,6 +2282,8 @@ class CommandCenterApp(QSystemTrayIcon):
 
         def work():
             try:
+                if not self.theme_watcher.monitor_alive:
+                    self.theme_watcher.refresh()
                 self.power.check_auto_switch()
                 self.power.refresh_availability()
                 if self.display is not None:
@@ -2298,8 +2334,6 @@ class CommandCenterApp(QSystemTrayIcon):
             if self._reload_requested:
                 self._reload_requested = False
                 self.reload_config()
-            if not self.theme_watcher.monitor_alive:
-                self.theme_watcher.refresh()
             self.power.check_auto_switch_async()
             self.update_icon()
             self._trigger_bg_refresh()
@@ -2310,11 +2344,12 @@ class CommandCenterApp(QSystemTrayIcon):
 
 
 def main():
+    show_window = "--show" in sys.argv[1:]
     app = QApplication(sys.argv)
     signal.signal(signal.SIGINT, signal.SIG_DFL)
     app.setQuitOnLastWindowClosed(False)
 
-    if not QSystemTrayIcon.isSystemTrayAvailable():
+    if not show_window and not QSystemTrayIcon.isSystemTrayAvailable():
         for _ in range(10):
             time.sleep(1)
             if QSystemTrayIcon.isSystemTrayAvailable():
@@ -2323,6 +2358,8 @@ def main():
     tray = CommandCenterApp(app)
     app.setApplicationName(tray.config.get_app_name())
     signal.signal(signal.SIGUSR1, lambda *_: tray.request_reload())
+    if show_window:
+        QTimer.singleShot(150, tray._show_dashboard)
     sys.exit(app.exec())
 
 

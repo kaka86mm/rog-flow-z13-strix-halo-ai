@@ -21,7 +21,23 @@ RAM_CACHE_BYTES="${RAM_CACHE_BYTES:-21474836480}"
 RAM_RESERVE_BYTES="${RAM_RESERVE_BYTES:-17179869184}"
 DISK_CACHE_BYTES="${DISK_CACHE_BYTES:-68719476736}"
 MODELS_DIR="${MODELS_DIR:-$HOME/models/gufo-models}"
-MODEL_SUBDIR="qwen4-35b-a3b-q4"
+MODEL_SUBDIR="${MODEL_SUBDIR:-qwen4-35b-a3b-q4}"
+MODEL_FILE="${MODEL_FILE:-UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf}"
+MMPROJ_FILE="${MMPROJ_FILE:-mmproj-BF16.gguf}"
+DFLASH_FILE="${DFLASH_FILE:-Qwen4-35B-A3B-DFlash2-Q4_K_M.gguf}"
+SERVED_MODEL="${SERVED_MODEL:-qwen4-35b-a3b}"
+
+if [ ! -f "$MODELS_DIR/$MODEL_SUBDIR/$MODEL_FILE" ]; then
+  echo "ERROR: Model file not found: $MODELS_DIR/$MODEL_SUBDIR/$MODEL_FILE" >&2
+  echo "       Override MODELS_DIR / MODEL_SUBDIR / MODEL_FILE if your GGUF lives elsewhere." >&2
+  exit 1
+fi
+MMPROJ_ARGS=()
+if [ -n "$MMPROJ_FILE" ] && [ -f "$MODELS_DIR/$MODEL_SUBDIR/$MMPROJ_FILE" ]; then
+  MMPROJ_ARGS=(--mmproj "/models/$MODEL_SUBDIR/$MMPROJ_FILE")
+elif [ -n "$MMPROJ_FILE" ]; then
+  echo "WARNING: Vision projector not found ($MODELS_DIR/$MODEL_SUBDIR/$MMPROJ_FILE); starting text-only." >&2
+fi
 
 RENDER_GID=$(stat -c %g /dev/kfd)
 VIDEO_GID=$(stat -c %g /dev/dri/card0 2>/dev/null || stat -c %g /dev/dri/card1 2>/dev/null || getent group video | cut -d: -f3 || stat -c %g /dev/dri/renderD128)
@@ -36,8 +52,8 @@ fi
 
 SPEC_ARGS=()
 EFFECTIVE_SPEC="$SPEC"
-if [ "$SPEC" = "dflash2" ] && [ -f "$MODELS_DIR/$MODEL_SUBDIR/Qwen4-35B-A3B-DFlash2-Q4_K_M.gguf" ]; then
-  SPEC_ARGS=(--speculative dflash2 --dflash-model "/models/$MODEL_SUBDIR/Qwen4-35B-A3B-DFlash2-Q4_K_M.gguf")
+if [ "$SPEC" = "dflash2" ] && [ -f "$MODELS_DIR/$MODEL_SUBDIR/$DFLASH_FILE" ]; then
+  SPEC_ARGS=(--speculative dflash2 --dflash-model "/models/$MODEL_SUBDIR/$DFLASH_FILE")
 elif [ "$SPEC" = "mtp" ]; then
   SPEC_ARGS=(--speculative mtp)
 else
@@ -66,20 +82,15 @@ docker run -d --name "$CONTAINER" \
   -v "${CACHE_DIR}:/cache" \
   "$IMAGE" \
   gufo serve --host 0.0.0.0 --port 8080 --max-request-bytes 67108864 llm \
-  --model "/models/$MODEL_SUBDIR/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf" \
-  --mmproj "/models/$MODEL_SUBDIR/mmproj-BF16.gguf" \
+  --model "/models/$MODEL_SUBDIR/$MODEL_FILE" \
+  "${MMPROJ_ARGS[@]}" \
   --think "$THINK" \
   "${SPEC_ARGS[@]}" \
   --sessions "$SESSIONS" --context "$CONTEXT" \
-  --served-model-name qwen4-35b-a3b \
-  --served-model-name qwen3.8-flash-next \
+  --served-model-name "$SERVED_MODEL" \
   --stall-timeout-ms 120000 \
   --cache-ram-bytes "$RAM_CACHE_BYTES" \
   --cache-ram-reserve-bytes "$RAM_RESERVE_BYTES" \
   --cache-disk /cache --cache-disk-bytes "$DISK_CACHE_BYTES" --cache-disk-max-age 14d
 
-if [ "$CONTAINER" = "gufo-flashnext" ]; then
-  ln -sfn "$(readlink -f "$0")" "$HOME/gufo-restart.sh"
-fi
-
-echo "Started $CONTAINER (qwen4-35b-a3b, spec=$EFFECTIVE_SPEC, port=$PORT)"
+echo "Started $CONTAINER ($SERVED_MODEL, spec=$EFFECTIVE_SPEC, port=$PORT)"

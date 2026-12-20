@@ -1,0 +1,57 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install test dependencies
+        run: |
+          python3 -m pip install --upgrade pip
+          python3 -m pip install -r router/requirements.txt
+
+      - name: Bash syntax check
+        run: |
+          for f in \
+            scripts/install.sh \
+            dashboard/install-tray.sh \
+            router/z13-router.sh \
+            services/scripts/*.sh \
+            system/bin/pwrcfg \
+            system/sbin/gz302-reset \
+            system/sbin/llm-sleep-guard; do
+            bash -n "$f"
+          done
+
+      - name: Python syntax & JSON validation
+        run: |
+          find router dashboard system/bin -name '*.py' -print0 | xargs -0 -n1 python3 -m py_compile
+          python3 -m json.tool examples/pi-models.json.example >/dev/null
+          python3 -m json.tool services/scripts/osmos.json.example >/dev/null
+
+      - name: Router unit & 38 integration suites
+        run: python3 router/tests/test_z13_router.py
+
+      - name: Dashboard headless unit tests
+        run: python3 dashboard/tests/test_dashboard_modules.py
+
+      - name: Privacy & hygiene guard
+        run: |
+          if git grep -nI -E \
+            '/Users/[A-Za-z0-9._-]+/|192\.168\.[0-9]+\.[0-9]+|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.[0-9]+\.[0-9]+|sk-[A-Za-z0-9]{16,}|gh[pous]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}' \
+            -- . ':!.github/workflows/ci.yml'; then
+            echo "ERROR: Potential personal path, private IP, or token found!" >&2
+            exit 1
+          fi

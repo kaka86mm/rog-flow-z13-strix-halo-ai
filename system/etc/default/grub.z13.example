@@ -2,7 +2,9 @@
 # Merge these parameters into /etc/default/grub and run: sudo update-grub
 #
 # Key flags explained:
-#   ttm.pages_limit=32505856      -> Unlock ~124 GiB GTT/TTM unified memory pool for ROCm GPU workloads
+#   ttm.pages_limit=32505856      -> Unlock ~124 GiB GTT/TTM unified memory pool for 128GB Z13 models.
+#                                    WARNING: For 32GB / 64GB models, DO NOT copy 32505856 verbatim —
+#                                    scale down (e.g. 15728640 for ~60 GiB on 64GB, 7340032 for ~28 GiB on 32GB).
 #   amd_pstate=active             -> Enable AMD CPPC autonomous frequency scaling (better idle + turbo)
 #   amdgpu.dcdebugmask=0x600      -> Disable PSR/PSR-SU panel self-refresh stutter & flicker on Z13 180Hz eDP
 #   kho=off                       -> Disable Kernel Handover (prevents suspend/hibernate regressions on 7.0 kernels)

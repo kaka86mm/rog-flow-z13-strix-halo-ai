@@ -1,5 +1,5 @@
 """
-Shared Dual-Theme Design System & Vector Icons for Strix Halo Command Center (v8.6.0)
+Shared Dual-Theme Design System & Vector Icons for Strix Halo Command Center (v8.8.3)
 Automatically follows system Light / Dark appearance (GNOME gsettings + XDG Portal + Qt StyleHints).
 """
 import subprocess

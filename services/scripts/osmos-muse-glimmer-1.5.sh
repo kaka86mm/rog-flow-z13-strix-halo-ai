@@ -4,7 +4,8 @@
 # Runs on port 8081 without touching gufo-flashnext on port 8080.
 set -euo pipefail
 
-OSMOS_DIR="${OSMOS_DIR:-$HOME/gufo-ops/libosmos/osmos-0.33.0}"
+SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+OSMOS_DIR="${OSMOS_DIR:-$SCRIPT_DIR/libosmos/osmos-0.33.0}"
 CONFIG="${CONFIG:-$HOME/models/muse-glimmer-1.5-osmos/osmos.json}"
 HOST="${HOST:-127.0.0.1}"
 PORT="${PORT:-8081}"

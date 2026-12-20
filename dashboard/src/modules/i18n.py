@@ -1,5 +1,5 @@
 """
-Bilingual (简体中文 / English) Internationalization Manager for Strix Halo Command Center (v8.8.0).
+Bilingual (简体中文 / English) Internationalization Manager for Strix Halo Command Center (v8.8.3).
 Persists user language preference ('auto' | 'zh' | 'en') to ~/.config/strix-halo-dashboard/settings.json
 and emits live change signals for instant zero-restart switching.
 """
@@ -89,6 +89,8 @@ STRINGS = {
         "st_serving": "Serving",
         "st_loading": "Loading",
         "st_stopped": "Stopped",
+        "st_not_installed": "Not Installed",
+        "st_starting": "Starting…",
         "st_online": "Online",
         "st_frozen": "Frozen (Cloud)",
         "st_restarting": "Restarting…",
@@ -144,7 +146,7 @@ STRINGS = {
         "menu_open_rtr_mon": "Open Router && Muse Monitor",
         # Jev tab
         "jev_card_srv": "NPU DECISION SERVER  ·  FASTFLOWLM /V1/SYSTEMONE",
-        "jev_card_model": "MODEL SWITCHER  ·  MODELSCOPE",
+        "jev_card_model": "MODEL SWITCHER  ·  FASTFLOWLM",
         "kv_active_model": "Active Model",
         "kv_endpoint": "Endpoint",
         "kv_npu": "XDNA2 NPU",
@@ -338,6 +340,8 @@ STRINGS = {
         "st_serving": "运行中",
         "st_loading": "加载中",
         "st_stopped": "已停止",
+        "st_not_installed": "未安装",
+        "st_starting": "正在启动…",
         "st_online": "在线",
         "st_frozen": "云端冻结",
         "st_restarting": "重启中…",
@@ -393,7 +397,7 @@ STRINGS = {
         "menu_open_rtr_mon": "打开路由与 Muse 监控",
         # Jev tab
         "jev_card_srv": "NPU 决策模型服务  ·  FASTFLOWLM /V1/SYSTEMONE",
-        "jev_card_model": "模型切换与拉取  ·  MODELSCOPE 国内镜像",
+        "jev_card_model": "模型切换与拉取  ·  FASTFLOWLM",
         "kv_active_model": "当前模型",
         "kv_endpoint": "接口地址",
         "kv_npu": "XDNA2 NPU",

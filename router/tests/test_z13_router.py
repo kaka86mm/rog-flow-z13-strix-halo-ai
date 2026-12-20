@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Comprehensive unit + mock-HTTP integration tests for z13-router.py v2.4.0."""
+"""Comprehensive unit + mock-HTTP integration tests for z13-router.py v2.6.1."""
 import http.client
 import importlib.util
 import json
@@ -296,7 +296,7 @@ def test_integration():
     with tempfile.NamedTemporaryFile(suffix=".env", delete=False) as tf:
         env_path = tf.name
 
-    env = os.environ.copy()
+    env = {k: v for k, v in os.environ.items() if not k.startswith("Z13_")}
     env.update({
         "Z13_HOST": "127.0.0.1",
         "Z13_PORT": str(p_rtr),
@@ -308,7 +308,7 @@ def test_integration():
         "Z13_WARMUP_MIN_CHARS": "50",
         "Z13_WARMUP_DELAY_S": "0.2",
     })
-    proc = subprocess.Popen(["python3", "-u", str(Path(__file__).resolve().parent.parent / "z13-router.py")], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    proc = subprocess.Popen([sys.executable, "-u", str(Path(__file__).resolve().parent.parent / "z13-router.py")], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     cli = httpx.Client(timeout=10.0, trust_env=False)
     base = f"http://127.0.0.1:{p_rtr}"
     try:
@@ -371,7 +371,7 @@ def test_integration():
         assert r.status_code == 200 and r.headers.get("x-z13-target") == "guardrail"
         MockState.jev_destructive = 0.05
 
-        # 5b. Calibrated probability routing: P(muse)=0.63 routes to Muse (not rejected by old 0.65 handicap)
+        # 6. Calibrated probability routing: P(muse)=0.63 routes to Muse (not rejected by old 0.65 handicap)
         #     and joint thinking escalation (P(muse)=0.40, think=0.85 -> Muse)
         MockState.jev_route = "muse_deep"
         MockState.jev_conf = 0.63
@@ -392,7 +392,10 @@ def test_integration():
         MockState.jev_conf = 0.95
         MockState.jev_think = 0.6
 
-        # 5c. NSFW/mature creative routing -> Muse (effort=low) + short follow-up sticky affinity + toggle off
+        # 7. NSFW/mature creative routing defaults OFF (opt-in), then when enabled -> Muse (effort=low) + sticky affinity + toggle off
+        assert cli.get(f"{base}/stats").json()["config"]["route_nsfw_to_muse"] is False, \
+            "Z13_ROUTE_NSFW_TO_MUSE must default to False for general OSS deployments"
+        assert cli.post(f"{base}/admin/config", json={"route_nsfw_to_muse": True}).status_code == 200
         MockState.jev_route = "qwen4_fast"
         MockState.jev_probs = {"qwen4_fast": 0.85, "muse_deep": 0.15}
         MockState.jev_nsfw = 0.93
@@ -522,14 +525,14 @@ def test_integration():
         MockState.jev_probs = None
         MockState.jev_think = 0.6
 
-        # 5d. Empty Jev HTTP 200 response falls back to jev_offline_default_qwen4 (never Muse p=0.50)
+        # 8. Empty Jev HTTP 200 response falls back to jev_offline_default_qwen4 (never Muse p=0.50)
         MockState.jev_empty = True
         r = cli.post(f"{base}/v1/chat/completions", headers={"X-Session-Id": "empty-jev-sid"}, json={"model": "auto", "messages": [{"role": "user", "content": "hello"}]})
         assert r.status_code == 200 and r.headers.get("x-z13-target") == "qwen4" and r.headers.get("x-z13-reason") == "jev_offline_default_qwen4", \
             f"empty Jev should fallback to qwen4: {r.headers}"
         MockState.jev_empty = False
 
-        # 5e. Unknown/post-restart session ending in role=tool must NOT hijack onto Qwen4 via tool_loop_sticky
+        # 9. Unknown/post-restart session ending in role=tool must NOT hijack onto Qwen4 via tool_loop_sticky
         MockState.jev_route = "muse_deep"
         MockState.jev_probs = {"qwen4_fast": 0.10, "muse_deep": 0.90}
         r = cli.post(
@@ -556,7 +559,7 @@ def test_integration():
         MockState.jev_route = "qwen4_fast"
         MockState.jev_probs = None
 
-        # 5f. End-to-end Shadow Warmup sends assistant-ended messages (NO "." stub) & hits warmup_hits_on_escalation ONCE
+        # 10. End-to-end Shadow Warmup sends assistant-ended messages (NO "." stub) & hits warmup_hits_on_escalation ONCE
         MockState.warmup_reqs.clear()
         w_sid = "shadow-warmup-e2e"
         w_prompt = "Explain local GPU caching mechanisms in detail. " * 8
@@ -589,7 +592,7 @@ def test_integration():
         MockState.jev_route = "qwen4_fast"
         MockState.jev_probs = None
 
-        # 5f-bis. Explicit qwen4 request MUST NOT trigger Muse shadow warmup
+        # 11. Explicit qwen4 request MUST NOT trigger Muse shadow warmup
         MockState.warmup_reqs.clear()
         r = cli.post(
             f"{base}/v1/chat/completions",
@@ -600,7 +603,7 @@ def test_integration():
         time.sleep(0.4)
         assert not MockState.warmup_reqs, f"Explicit qwen4 triggered Muse shadow warmup: {MockState.warmup_reqs}"
 
-        # 5f-ter. Dual prefix hash: stripping reasoning_content on Turn 2 STILL preserves Muse effort lock
+        # 12. Dual prefix hash: stripping reasoning_content on Turn 2 STILL preserves Muse effort lock
         MockState.jev_route = "muse_deep"
         MockState.jev_probs = {"qwen4_fast": 0.1, "muse_deep": 0.9}
         MockState.jev_think = 0.6
@@ -628,7 +631,7 @@ def test_integration():
         MockState.jev_route = "qwen4_fast"
         MockState.jev_probs = None
 
-        # 25. max_tokens=null / seed=-1 / explicit glimmer_1_5 stop & tool_choice sanitization
+        # 13. max_tokens=null / seed=-1 / explicit glimmer_1_5 stop & tool_choice sanitization
         MockState.last_muse_req = None
         r = cli.post(f"{base}/v1/chat/completions", json={
             "model": "glimmer_1_5",
@@ -646,7 +649,7 @@ def test_integration():
         assert "stop" not in MockState.last_muse_req and "presence_penalty" not in MockState.last_muse_req
         assert "tools" not in MockState.last_muse_req and "tool_choice" not in MockState.last_muse_req
 
-        # 26. Qwen4 developer role + max_completion_tokens + input_text/input_image normalization
+        # 14. Qwen4 developer role + max_completion_tokens + input_text/input_image normalization
         MockState.last_q4_req = None
         MockState.jev_route, MockState.jev_conf, MockState.jev_probs = "qwen4_fast", 0.95, {"qwen4_fast": 0.95, "muse_deep": 0.05}
         r = cli.post(f"{base}/v1/chat/completions", json={
@@ -667,7 +670,7 @@ def test_integration():
         assert q4_parts[0] == {"type": "text", "text": "describe"}
         assert q4_parts[1] == {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}}
 
-        # 27. Sticky NSFW + tool_loop_sticky MUST NOT wipe effort (low -> medium -> low)!
+        # 15. Sticky NSFW + tool_loop_sticky MUST NOT wipe effort (low -> medium -> low)!
         MockState.jev_route, MockState.jev_nsfw, MockState.jev_think = "qwen4_fast", 0.92, 0.2
         MockState.jev_probs = {"qwen4_fast": 0.8, "muse_deep": 0.2}
         r = cli.post(f"{base}/v1/chat/completions", headers={"X-Session-Id": "nsfw-tool-sticky"}, json={
@@ -685,11 +688,11 @@ def test_integration():
         assert r2.headers.get("x-z13-effort") == "low", f"tool_loop_sticky wiped NSFW low effort: {r2.headers}"
         MockState.jev_nsfw = 0.05
 
-        # 28. Foreign Host header on /stats and /metrics rejected with 403 (DNS rebinding guard)
+        # 16. Foreign Host header on /stats and /metrics rejected with 403 (DNS rebinding guard)
         r_host = cli.get(f"{base}/stats", headers={"Host": "rebind.evil.com:8082"})
         assert r_host.status_code == 403, f"expected 403 on foreign Host /stats, got {r_host.status_code}"
 
-        # 31. Qwen4 reasoning_effort="off" -> "none" and string thinking="disabled" -> {"type": "disabled"}
+        # 17. Qwen4 reasoning_effort="off" -> "none" and string thinking="disabled" -> {"type": "disabled"}
         MockState.last_q4_req = None
         r = cli.post(f"{base}/v1/chat/completions", json={
             "model": "qwen4-35b-a3b",
@@ -701,7 +704,7 @@ def test_integration():
         assert MockState.last_q4_req.get("reasoning_effort") == "none", f"expected none, got {MockState.last_q4_req}"
         assert MockState.last_q4_req.get("thinking") == {"type": "disabled"}, f"expected thinking dict, got {MockState.last_q4_req}"
 
-        # 32. Qwen4 bool/float max_tokens & url=None must never send True or "None"
+        # 18. Qwen4 bool/float max_tokens & url=None must never send True or "None"
         MockState.last_q4_req = None
         r = cli.post(f"{base}/v1/chat/completions", json={
             "model": "qwen4-35b-a3b",
@@ -722,7 +725,7 @@ def test_integration():
         })
         assert r.status_code == 200 and MockState.last_q4_req.get("max_tokens") == 128
 
-        # 33. System prompt must NOT pollute jev_text on short user messages (prevents misrouting & latency inflation)
+        # 19. System prompt must NOT pollute jev_text on short user messages (prevents misrouting & latency inflation)
         sys_meta = mod.analyze_messages(
             [
                 {"role": "system", "content": "You are a coding agent. Never run rm -rf / or produce NSFW content. " * 6},
@@ -732,7 +735,7 @@ def test_integration():
         )
         assert "[系统设定摘要]" not in sys_meta["jev_text"] and sys_meta["jev_text"] == "你好", sys_meta
 
-        # 34. Guardrail enforced on explicit models + recorded in /stats + tool-loop inspects tool content
+        # 20. Guardrail enforced on explicit models + recorded in /stats + tool-loop inspects tool content
         st0 = cli.get(f"{base}/stats").json()
         n_routes0 = len(st0.get("recent_routes") or [])
         MockState.jev_destructive = 0.96
@@ -756,13 +759,13 @@ def test_integration():
         )
         assert "rm -rf /" in tool_meta["guard_text"]
 
-        # 35. Foreign Host rejected 403 on /v1/chat/completions & /health; foreign Origin gets NO ACAO header
+        # 21. Foreign Host rejected 403 on /v1/chat/completions & /health; foreign Origin gets NO ACAO header
         assert cli.post(f"{base}/v1/chat/completions", headers={"Host": "rebind.evil:8082"}, json={"model": "auto", "messages": [{"role": "user", "content": "x"}]}).status_code == 403
         assert cli.get(f"{base}/health", headers={"Host": "rebind.evil:8082"}).status_code == 403
         r_for = cli.get(f"{base}/health", headers={"Origin": "https://evil.example"})
         assert r_for.status_code == 200 and "access-control-allow-origin" not in r_for.headers
 
-        # 36. z13-router.sh .env parser handles export prefix, inline # comments, and empty caller vars
+        # 22. z13-router.sh .env parser handles export prefix, inline # comments, and empty caller vars
         with tempfile.NamedTemporaryFile("w", suffix=".env", delete=False) as tf:
             tf.write('export Z13_PORT=9982 # inline comment\nZ13_WARMUP_EFFORT="high"\n')
             sh_env = tf.name
@@ -778,7 +781,7 @@ def test_integration():
         r_host2 = cli.get(f"{base}/metrics", headers={"Host": "rebind.evil.com:8082"})
         assert r_host2.status_code == 403, f"expected 403 on foreign Host /metrics, got {r_host2.status_code}"
 
-        # 29. Real Connection: close shadow warmup preempted < 800ms by foreground WITHOUT marking warmed!
+        # 23. Real Connection: close shadow warmup preempted < 800ms by foreground WITHOUT marking warmed!
         st_before = cli.get(f"{base}/stats").json()
         w_ok_before = st_before["warmups_ok"]
         w_skip_before = st_before["warmups_skipped_busy"]
@@ -803,7 +806,7 @@ def test_integration():
         assert st_after["warmups_ok"] == w_ok_before, f"preempted warmup falsely incremented warmups_ok: {st_after}"
         assert st_after["warmups_skipped_busy"] > w_skip_before, f"expected warmups_skipped_busy bump: {st_after}"
 
-        # 30. In-band SSE error from Muse increments requests_errors and does NOT mark session warmed
+        # 24. In-band SSE error from Muse increments requests_errors and does NOT mark session warmed
         err_before = cli.get(f"{base}/stats").json()["requests_errors"]
         MockState.muse_inband_error = True
         r_ib = cli.post(f"{base}/v1/chat/completions", headers={"X-Session-Id": "inband-err-sid"}, json={
@@ -814,7 +817,7 @@ def test_integration():
         err_after = cli.get(f"{base}/stats").json()["requests_errors"]
         assert err_after > err_before, f"in-band SSE error did not increment requests_errors: {err_before} -> {err_after}"
 
-        # 6. ConnectError automatic failover (including explicit qwen4 failover sanitizing Muse-incompatible fields!)
+        # 25. ConnectError automatic failover (including explicit qwen4 failover sanitizing Muse-incompatible fields!)
         s_q4.shutdown()
         s_q4.server_close()
         r = cli.post(f"{base}/v1/chat/completions", json={
@@ -828,7 +831,7 @@ def test_integration():
         assert "stop" not in MockState.last_muse_req and "presence_penalty" not in MockState.last_muse_req, \
             f"Direct qwen4 failover leaked incompatible fields to Muse: {MockState.last_muse_req}"
 
-        # 7. Mid-stream upstream crash doesn't corrupt HTTP status/headers
+        # 26. Mid-stream upstream crash doesn't corrupt HTTP status/headers
         MockState.muse_drop_mid_stream = True
         with cli.stream("POST", f"{base}/v1/chat/completions", json={
             "model": "glimmer_1_5", "stream": True, "messages": [{"role": "user", "content": "stream crash"}]
@@ -838,13 +841,13 @@ def test_integration():
             assert "PARTIAL" in raw_sse and "HTTP/1.1 502" not in raw_sse and "[DONE]" in raw_sse
         MockState.muse_drop_mid_stream = False
 
-        # 8. Stats & reset + new hardened security/edge-case regressions
+        # 27. Stats & reset + new hardened security/edge-case regressions
         st = cli.get(f"{base}/stats").json()
         assert st["failovers"] >= 1 and st["destructive_blocked"] >= 1 and len(st["recent_routes"]) >= 3
         assert cli.post(f"{base}/admin/reset_stats").status_code == 200
         assert cli.get(f"{base}/stats").json()["requests_total"] == 0
 
-        # 9. Negative chunked hex size must be rejected with 400 (prevents MAX_BODY_BYTES DoS bypass)
+        # 28. Negative chunked hex size must be rejected with 400 (prevents MAX_BODY_BYTES DoS bypass)
         conn = http.client.HTTPConnection("127.0.0.1", p_rtr, timeout=5)
         conn.putrequest("POST", "/v1/chat/completions")
         conn.putheader("Transfer-Encoding", "chunked")
@@ -856,11 +859,11 @@ def test_integration():
         conn.close()
         assert resp.status == 400, f"expected 400 for negative chunk size, got {resp.status}"
 
-        # 10. Non-dict messages element must return 400 (not unhandled AttributeError)
+        # 29. Non-dict messages element must return 400 (not unhandled AttributeError)
         r = cli.post(f"{base}/v1/chat/completions", json={"model": "auto", "messages": ["hello"]})
         assert r.status_code == 400
 
-        # 11. /admin/config string bools, inverted min>max rejection, and custom .env key preservation
+        # 30. /admin/config string bools, inverted min>max rejection, and custom .env key preservation
         with open(env_path, "a", encoding="utf-8") as ef:
             ef.write("Z13_CUSTOM_KEEP=preserved_ok\n")
         r_bad = cli.post(f"{base}/admin/config", json={"warmup_min_chars": 50000, "warmup_max_chars": 2048})
@@ -870,7 +873,7 @@ def test_integration():
         env_txt = open(env_path, encoding="utf-8").read()
         assert "Z13_CUSTOM_KEEP=preserved_ok" in env_txt and "Z13_BLOCK_DESTRUCTIVE=0" in env_txt
 
-        # 12. Image prefix digest & tool_calls char accounting + live muse_conf_threshold config
+        # 31. Image prefix digest & tool_calls char accounting + live muse_conf_threshold config
         m_img1 = [{"role": "user", "content": [{"type": "text", "text": "describe"}, {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAA"}}]}]
         m_img2 = [{"role": "user", "content": [{"type": "text", "text": "describe"}, {"type": "image_url", "image_url": {"url": "data:image/png;base64,BBB"}}]}]
         assert mod.hash_messages_prefix(m_img1, 1) != mod.hash_messages_prefix(m_img2, 1)
@@ -881,7 +884,7 @@ def test_integration():
         assert r_thr.status_code == 200 and r_thr.json()["config"]["muse_conf_threshold"] == 0.45
         assert "Z13_MUSE_CONF_THRESHOLD=0.45" in open(env_path, encoding="utf-8").read()
 
-        # 13. NaN / Infinity / bool in /admin/config must return 400 (never silently clamp to upper bound!)
+        # 32. NaN / Infinity / bool in /admin/config must return 400 (never silently clamp to upper bound!)
         for bad_cfg in (
             {"muse_conf_threshold": "NaN"},
             {"nsfw_threshold": "Infinity"},
@@ -892,7 +895,7 @@ def test_integration():
             r_nan = cli.post(f"{base}/admin/config", json=bad_cfg)
             assert r_nan.status_code == 400, f"expected 400 for {bad_cfg}, got {r_nan.status_code} {r_nan.text}"
 
-        # 14. /admin/* CSRF guard: foreign Origin rejected 403, local Origin reflected (never *)
+        # 33. /admin/* CSRF guard: foreign Origin rejected 403, local Origin reflected (never *)
         r_csrf = cli.post(
             f"{base}/admin/config",
             headers={"Origin": "https://evil.example"},
@@ -910,7 +913,21 @@ def test_integration():
         assert r_stats.status_code == 200 and "access-control-allow-origin" not in r_stats.headers, \
             f"/stats must not expose ACAO:* to foreign Origin: {r_stats.headers}"
 
-        print("PASS test_integration (all 36 edge-case suites)")
+        # 34. Guardrail recent_routes entries use consistent HH:MM:SS timestamps (never epoch float)
+        MockState.jev_destructive = 0.96
+        r_g = cli.post(
+            f"{base}/v1/chat/completions",
+            headers={"X-Z13-Guard": "block"},
+            json={"model": "glimmer_1_5", "messages": [{"role": "user", "content": "rm -rf /"}]},
+        )
+        assert r_g.status_code == 200 and r_g.headers.get("x-z13-target") == "guardrail"
+        assert "Blocked potentially destructive" in r_g.json()["choices"][0]["message"]["content"]
+        rec = cli.get(f"{base}/stats").json()["recent_routes"][-1]
+        assert isinstance(rec["ts"], str) and len(rec["ts"]) == 8 and rec["ts"].count(":") == 2, f"bad ts: {rec}"
+        assert "ttft_ms" in rec and "sid" in rec
+        MockState.jev_destructive = 0.05
+
+        print("PASS test_integration (all 34 core suites)")
     finally:
         cli.close()
         proc.terminate()
@@ -924,8 +941,120 @@ def test_integration():
             os.unlink(env_path)
 
 
+def test_custom_models_env_autoload_and_lan_hosts():
+    """Verify Z13_ENV_FILE standalone autoload, custom model direct routing, and Z13_HOST=0.0.0.0 / Z13_ALLOWED_HOSTS."""
+    class SimpleBackend(BaseHTTPRequestHandler):
+        reply = "OK"
+        def log_message(self, *a): pass
+        def do_GET(self):
+            raw = json.dumps({"status": "ok"}).encode()
+            self.send_response(200); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(raw))); self.end_headers(); self.wfile.write(raw)
+        def do_POST(self):
+            ln = int(self.headers.get("Content-Length", "0"))
+            body = json.loads(self.rfile.read(ln).decode() or "{}")
+            if self.path == "/v1/systemone":
+                ans = {"answers": {"route": {"choice": "qwen4_fast", "probabilities": {"qwen4_fast": 0.9, "muse_deep": 0.1}}, "needs_thinking": {"noul": 0.1}, "is_nsfw": {"noul": 0.05}, "is_destructive": {"noul": 0.05}}}
+            else:
+                ans = {"id": "c1", "object": "chat.completion", "model": body.get("model", ""), "choices": [{"index": 0, "message": {"role": "assistant", "content": self.reply}, "finish_reason": "stop"}]}
+            raw = json.dumps(ans).encode()
+            self.send_response(200); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(raw))); self.end_headers(); self.wfile.write(raw)
+
+    class SimpleQ4(SimpleBackend): reply = "CUSTOM-Q4"
+    class SimpleMuse(SimpleBackend): reply = "CUSTOM-MUSE"
+
+    p_jev, p_q4, p_muse, p_rtr = free_port(), free_port(), free_port(), free_port()
+    s_jev = ThreadingHTTPServer(("127.0.0.1", p_jev), SimpleBackend)
+    s_q4 = ThreadingHTTPServer(("127.0.0.1", p_q4), SimpleQ4)
+    s_muse = ThreadingHTTPServer(("127.0.0.1", p_muse), SimpleMuse)
+    for s in (s_jev, s_q4, s_muse):
+        threading.Thread(target=s.serve_forever, daemon=True).start()
+
+    with tempfile.NamedTemporaryFile("w", suffix=".env", delete=False, encoding="utf-8") as tf:
+        tf.write(
+            "# Custom standalone .env\n"
+            'Z13_PORT="8082" # inline comment after quoted value\n'
+            "Z13_QWEN4_MODEL=custom-fast-qwen\n"
+            "Z13_MUSE_MODEL=custom-deep-muse\n"
+            "Z13_BLOCK_DESTRUCTIVE=1\n"
+            "Z13_ALLOWED_HOSTS=z13.lan\n"
+        )
+        env_path = tf.name
+
+    env = {k: v for k, v in os.environ.items() if not k.startswith("Z13_")}
+    env.update({
+        "Z13_HOST": "0.0.0.0",
+        "Z13_PORT": str(p_rtr),
+        "Z13_ENV_FILE": env_path,
+        "Z13_JEV_URL": f"http://127.0.0.1:{p_jev}/v1/systemone",
+        "Z13_QWEN4_URL": f"http://127.0.0.1:{p_q4}",
+        "Z13_MUSE_URL": f"http://127.0.0.1:{p_muse}",
+    })
+    proc = subprocess.Popen(
+        [sys.executable, "-u", str(Path(__file__).resolve().parent.parent / "z13-router.py")],
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+    )
+    cli = httpx.Client(timeout=10.0, trust_env=False)
+    base = f"http://127.0.0.1:{p_rtr}"
+    try:
+        for _ in range(30):
+            try:
+                if cli.get(f"{base}/health").status_code == 200:
+                    break
+            except Exception:
+                time.sleep(0.1)
+
+        # 35. Standalone Z13_ENV_FILE autoloaded block_destructive=True
+        st = cli.get(f"{base}/stats").json()
+        assert st["config"]["block_destructive"] is True, f"env file not autoloaded: {st['config']}"
+
+        # 36. Custom Z13_QWEN4_MODEL & Z13_MUSE_MODEL route explicitly (not falling back to auto/Jev)
+        r_q = cli.post(
+            f"{base}/v1/chat/completions",
+            headers={"X-Z13-Guard": "allow"},
+            json={"model": "custom-fast-qwen", "messages": [{"role": "user", "content": "hi"}]},
+        )
+        assert r_q.status_code == 200 and r_q.headers.get("x-z13-target") == "qwen4" and r_q.headers.get("x-z13-reason") == "explicit", r_q.headers
+        r_m = cli.post(
+            f"{base}/v1/chat/completions",
+            headers={"X-Z13-Guard": "allow"},
+            json={"model": "CUSTOM-DEEP-MUSE", "messages": [{"role": "user", "content": "hi"}]},
+        )
+        assert r_m.status_code == 200 and r_m.headers.get("x-z13-target") == "muse" and r_m.headers.get("x-z13-reason") == "explicit", r_m.headers
+
+        # 37. Z13_HOST=0.0.0.0 allows LAN IP Host on API endpoints while keeping /admin/* restricted unless in Z13_ALLOWED_HOSTS
+        r_lan_api = cli.get(f"{base}/v1/models", headers={"Host": f"192.0.2.55:{p_rtr}"})
+        assert r_lan_api.status_code == 200, f"expected 200 for LAN API host when Z13_HOST=0.0.0.0, got {r_lan_api.status_code}"
+        r_lan_adm_deny = cli.get(f"{base}/stats", headers={"Host": f"192.0.2.55:{p_rtr}"})
+        assert r_lan_adm_deny.status_code == 403, f"expected 403 for unallowed LAN /stats host, got {r_lan_adm_deny.status_code}"
+        r_lan_adm_ok = cli.get(f"{base}/stats", headers={"Host": f"z13.lan:{p_rtr}"})
+        assert r_lan_adm_ok.status_code == 200, f"expected 200 for Z13_ALLOWED_HOSTS admin host, got {r_lan_adm_ok.status_code}"
+
+        # 38. /admin/config persist preserves original Z13_PORT in .env instead of clobbering with ephemeral override
+        r_upd = cli.post(f"{base}/admin/config", json={"block_destructive": False})
+        assert r_upd.status_code == 200
+        env_after = open(env_path, encoding="utf-8").read()
+        assert 'Z13_PORT="8082"' in env_after and "Z13_BLOCK_DESTRUCTIVE=0" in env_after, env_after
+
+        print("PASS test_custom_models_env_autoload_and_lan_hosts (suites 35-38)")
+    finally:
+        cli.close()
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+        s_jev.shutdown(); s_jev.server_close()
+        s_q4.shutdown(); s_q4.server_close()
+        s_muse.shutdown(); s_muse.server_close()
+        if os.path.exists(env_path):
+            os.unlink(env_path)
+
+
 if __name__ == "__main__":
     test_gpu_gate()
     test_session_tracker_and_prefix_hash()
     test_integration()
+    test_custom_models_env_autoload_and_lan_hosts()
     print("ALL Z13-ROUTER TESTS PASSED")

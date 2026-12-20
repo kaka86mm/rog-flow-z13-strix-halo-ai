@@ -62,7 +62,7 @@ class NotificationManager:
         """Get app name from tray's config if available."""
         try:
             return self.tray.config.get_app_name()
-        except:
+        except Exception:
             return self._app_name
 
     def notify(self, title, message, icon_type="info", duration=4000, urgency="normal"):

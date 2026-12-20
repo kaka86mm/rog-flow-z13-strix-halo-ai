@@ -1,0 +1,272 @@
+#!/bin/bash
+# GZ302 Suspend/Resume Hardware Hook
+# v3.3 - Strix Halo sleep.target hook (5min s2idle->hibernate + I2C/PS2 spurious wakeup guard)
+#
+# Pre-sleep (runs via gz302-sleep-reset.service Before=sleep.target):
+#   - Disable Thunderbolt/NHI (c6:00.5/6) and USB4 PCIe bridge (00:01.1/2) wakeup
+#   - Disable non-essential xHCI wakeup sources (c6:00.0/3/4; leaves c4:00.4 untouched)
+#   - Unbind ASUS HID devices (0003:0B05:*) to prevent ENOMEM on resume re-probe
+#   - Cleanly unmount & unbind sdhci-pci (GL9755) to prevent resume timeout / power fault
+#
+# Post-wake (runs via gz302-sleep-reset.service ExecStop after sleep.target stops):
+#   - Re-enable saved PCI wakeup sources
+#   - Rebind sdhci-pci controllers (cleanly re-initializes GL9755 + SD card)
+#   - Reset ASUS USB devices (keyboard/touchpad 0b05:1a30, lightbar 0b05:18c6)
+#   - Rebind any still-unbound ASUS HID devices
+#   (RGB & thermal profile are restored automatically by z13ctl.service)
+
+set -euo pipefail
+
+LOG_TAG="gz302-reset"
+SDHCI_PCI_DRIVER="/sys/bus/pci/drivers/sdhci-pci"
+STATE_DIR="/run/gz302-suspend"
+USB4_BRIDGES=(0000:00:01.1 0000:00:01.2)
+
+log() { logger -t "$LOG_TAG" "$*"; }
+
+disable_pci_wakeup() {
+    local dev_name="$1"
+    local state_file="$2"
+    local label="$3"
+    local wake_file="/sys/bus/pci/devices/${dev_name}/power/wakeup"
+    if [[ -f "$wake_file" ]]; then
+        local current
+        current=$(<"$wake_file")
+        if [[ "$current" == "enabled" ]]; then
+            log "Disabling wakeup on $label $dev_name"
+            echo "$dev_name" >> "$state_file"
+            echo "disabled" > "$wake_file" 2>/dev/null || true
+        fi
+    fi
+}
+
+restore_pci_wakeup() {
+    local state_file="$1"
+    local label="$2"
+    if [[ -f "$state_file" ]]; then
+        while IFS= read -r dev_name; do
+            [[ -n "$dev_name" ]] || continue
+            log "Re-enabling wakeup on $label $dev_name"
+            echo "enabled" > "/sys/bus/pci/devices/${dev_name}/power/wakeup" 2>/dev/null || true
+        done < "$state_file"
+    fi
+}
+
+case "${1:-}" in
+    pre)
+        log "=== Pre-sleep hardware hook starting ==="
+        mkdir -p "$STATE_DIR"
+
+        # ---------------------------------------------------------------
+        # 1. Disable Thunderbolt/NHI & USB4 PCIe root bridge wakeup
+        # ---------------------------------------------------------------
+        log "Disabling Thunderbolt/NHI and USB4 bridge wakeup sources..."
+        : > "$STATE_DIR/nhi-wakeup"
+        for dev in /sys/bus/pci/devices/*; do
+            [[ -f "$dev/class" ]] || continue
+            local_class=$(<"$dev/class")
+            # 0x0c0340 = Thunderbolt/USB4 NHI host router
+            if [[ "$local_class" == "0x0c0340" ]]; then
+                disable_pci_wakeup "$(basename "$dev")" "$STATE_DIR/nhi-wakeup" "NHI"
+            fi
+        done
+        for br in "${USB4_BRIDGES[@]}"; do
+            [[ -d "/sys/bus/pci/devices/$br" ]] || continue
+            disable_pci_wakeup "$br" "$STATE_DIR/nhi-wakeup" "USB4 bridge"
+        done
+
+        # ---------------------------------------------------------------
+        # 2. Disable non-essential xHCI wakeup sources
+        # ---------------------------------------------------------------
+        # On this GZ302EA: c6:00.0 hosts keyboard/touchpad/lightbar/BT,
+        # c6:00.3/4 are USB-C xHCI, and c4:00.4 hosts the webcam only.
+        # Disabling c6:00.0/3/4 prevents spurious lid-closed wakeups and
+        # xHCI resume races (lid switch & power button still wake the host).
+        log "Constraining xHCI wakeup sources..."
+        : > "$STATE_DIR/xhc-wakeup"
+        for dev in /sys/bus/pci/devices/*; do
+            [[ -f "$dev/class" ]] || continue
+            local_class=$(<"$dev/class")
+            # 0x0c0330 = xHCI USB controller
+            if [[ "$local_class" == "0x0c0330" ]]; then
+                dev_name=$(basename "$dev")
+                [[ "$dev_name" == *"c4:00.4"* ]] && continue
+                disable_pci_wakeup "$dev_name" "$STATE_DIR/xhc-wakeup" "xHCI"
+            fi
+        done
+
+        # ---------------------------------------------------------------
+        # 2b. Ensure spurious I2C / phantom PS/2 / lightbar wakeups stay disabled
+        # ---------------------------------------------------------------
+        # Prevents touchscreen/stylus (ELAN9008), sensor hub (ITE8353), phantom
+        # i8042 atkbd, and ASUS lightbar from interrupting the 5-min s2idle->hibernate
+        # countdown while the magnetic folio cover is closed.
+        for wake_file in             /sys/bus/i2c/devices/i2c-ELAN9008:*/power/wakeup             /sys/bus/i2c/devices/i2c-ITE8353:*/power/wakeup; do
+            [[ -f "$wake_file" ]] || continue
+            if [[ "$(<"$wake_file")" == "enabled" ]]; then
+                log "Disabling wakeup on I2C $(basename "$(dirname "$(dirname "$wake_file")")")"
+                echo "disabled" > "$wake_file" 2>/dev/null || true
+            fi
+        done
+        for serio_dev in /sys/bus/serio/devices/serio*; do
+            [[ -e "$serio_dev/driver" && -f "$serio_dev/power/wakeup" ]] || continue
+            if [[ "$(basename "$(readlink "$serio_dev/driver")")" == "atkbd" && "$(<"$serio_dev/power/wakeup")" == "enabled" ]]; then
+                log "Disabling wakeup on phantom PS/2 $(basename "$serio_dev")"
+                echo "disabled" > "$serio_dev/power/wakeup" 2>/dev/null || true
+            fi
+        done
+        for usb_dev in /sys/bus/usb/devices/*; do
+            [[ -f "$usb_dev/idVendor" && -f "$usb_dev/idProduct" && -f "$usb_dev/power/wakeup" ]] || continue
+            if [[ "$(<"$usb_dev/idVendor")" == "0b05" && "$(<"$usb_dev/idProduct")" == "18c6" && "$(<"$usb_dev/power/wakeup")" == "enabled" ]]; then
+                log "Disabling wakeup on ASUS lightbar $(basename "$usb_dev")"
+                echo "disabled" > "$usb_dev/power/wakeup" 2>/dev/null || true
+            fi
+        done
+
+        # ---------------------------------------------------------------
+        # 3. Unbind ASUS HID devices to prevent ENOMEM on resume
+        # ---------------------------------------------------------------
+        log "Unbinding ASUS HID devices..."
+        : > "$STATE_DIR/asus-hid"
+        for hid_dev in /sys/bus/hid/devices/0003:0B05:*; do
+            [[ -e "$hid_dev" ]] || continue
+            dev_name=$(basename "$hid_dev")
+            if [[ -e "$hid_dev/driver" ]]; then
+                driver_name=$(basename "$(readlink "$hid_dev/driver")")
+                log "Unbinding HID $dev_name (driver: $driver_name)"
+                printf '%s\t%s\n' "$dev_name" "$driver_name" >> "$STATE_DIR/asus-hid"
+                echo "$dev_name" > "$hid_dev/driver/unbind" 2>/dev/null || true
+            fi
+        done
+
+        # ---------------------------------------------------------------
+        # 4. Cleanly unmount & unbind sdhci-pci (GL9755)
+        # ---------------------------------------------------------------
+        log "Unbinding sdhci-pci controllers..."
+        : > "$STATE_DIR/sdhci-pci-devices"
+        if [[ -d "$SDHCI_PCI_DRIVER" ]]; then
+            for pci_link in "$SDHCI_PCI_DRIVER"/0000:*; do
+                [[ -e "$pci_link" ]] || continue
+                pci_dev=$(basename "$pci_link")
+                busy=0
+
+                # Cleanly unmount any mounted partitions belonging to this controller
+                for blk in /sys/block/mmcblk*; do
+                    [[ -e "$blk/device" ]] || continue
+                    blk_real=$(readlink -f "$blk/device" 2>/dev/null || true)
+                    [[ "$blk_real" == *"/$pci_dev/"* ]] || continue
+                    blk_name=$(basename "$blk")
+
+                    while IFS= read -r mnt; do
+                        [[ -n "$mnt" ]] || continue
+                        log "Unmounting $mnt (on /dev/$blk_name) before unbinding $pci_dev"
+                        sync
+                        if ! umount "$mnt" 2>/dev/null; then
+                            log "WARN: $mnt is busy; skipping sdhci-pci unbind for $pci_dev"
+                            busy=1
+                            break
+                        fi
+                    done < <(lsblk -npo MOUNTPOINT "/dev/${blk_name}" 2>/dev/null | grep -v '^$' || true)
+
+                    [[ "$busy" -eq 0 ]] || break
+                done
+
+                if [[ "$busy" -eq 0 ]]; then
+                    log "Unbinding sdhci-pci $pci_dev"
+                    echo "$pci_dev" >> "$STATE_DIR/sdhci-pci-devices"
+                    echo "$pci_dev" > "$SDHCI_PCI_DRIVER/unbind" 2>/dev/null || true
+                fi
+            done
+        fi
+
+        log "=== Pre-sleep hardware hook complete ==="
+        ;;
+
+    post)
+        if [[ ! -d "$STATE_DIR" ]]; then
+            exit 0
+        fi
+
+        if systemctl list-jobs --no-legend 2>/dev/null | grep -qE ' (shutdown|poweroff|reboot|halt)\.target '; then
+            log "System shutdown/reboot in progress; skipping post-wake hardware reset"
+            rm -rf "$STATE_DIR"
+            exit 0
+        fi
+
+        log "=== Post-wake hardware hook starting ==="
+
+        # ---------------------------------------------------------------
+        # 1. Restore NHI / USB4 bridge wakeup state
+        # ---------------------------------------------------------------
+        restore_pci_wakeup "$STATE_DIR/nhi-wakeup" "NHI/USB4"
+
+        # ---------------------------------------------------------------
+        # 2. Restore xHCI wakeup state
+        # ---------------------------------------------------------------
+        restore_pci_wakeup "$STATE_DIR/xhc-wakeup" "xHCI"
+
+        # ---------------------------------------------------------------
+        # 3. Rebind sdhci-pci controllers (clean hardware re-init)
+        # ---------------------------------------------------------------
+        if [[ -f "$STATE_DIR/sdhci-pci-devices" && -d "$SDHCI_PCI_DRIVER" ]]; then
+            while IFS= read -r pci_dev; do
+                [[ -n "$pci_dev" ]] || continue
+                if [[ -e "/sys/bus/pci/devices/$pci_dev" && ! -e "/sys/bus/pci/devices/$pci_dev/driver" ]]; then
+                    log "Rebinding sdhci-pci $pci_dev"
+                    echo "$pci_dev" > "$SDHCI_PCI_DRIVER/bind" 2>/dev/null || true
+                fi
+            done < "$STATE_DIR/sdhci-pci-devices"
+        fi
+
+        # ---------------------------------------------------------------
+        # 4. Reset USB ASUS devices (keyboard/touchpad/lightbar)
+        # ---------------------------------------------------------------
+        log "Resetting ASUS USB devices..."
+        for dev in /sys/bus/usb/devices/*; do
+            [[ -f "$dev/idVendor" && -f "$dev/idProduct" ]] || continue
+            vid=$(<"$dev/idVendor")
+            pid=$(<"$dev/idProduct")
+            [[ "$vid" == "0b05" ]] || continue
+
+            case "$pid" in
+                1a30)
+                    log "Resetting keyboard/touchpad at $dev"
+                    echo 0 > "$dev/authorized" 2>/dev/null || true
+                    sleep 0.1
+                    echo 1 > "$dev/authorized" 2>/dev/null || true
+                    ;;
+                18c6)
+                    log "Resetting lightbar at $dev"
+                    echo 0 > "$dev/authorized" 2>/dev/null || true
+                    sleep 0.1
+                    echo 1 > "$dev/authorized" 2>/dev/null || true
+                    ;;
+            esac
+        done
+
+        # ---------------------------------------------------------------
+        # 5. Rebind any still-unbound ASUS HID devices
+        # ---------------------------------------------------------------
+        sleep 1
+        if [[ -f "$STATE_DIR/asus-hid" ]]; then
+            while IFS=$'\t' read -r dev_name driver_name; do
+                [[ -n "$dev_name" && -n "$driver_name" ]] || continue
+                if [[ -e "/sys/bus/hid/devices/$dev_name" && ! -e "/sys/bus/hid/devices/$dev_name/driver" ]]; then
+                    if [[ -e "/sys/bus/hid/drivers/$driver_name" ]]; then
+                        log "Rebinding HID $dev_name to $driver_name"
+                        echo "$dev_name" > "/sys/bus/hid/drivers/$driver_name/bind" 2>/dev/null || true
+                    fi
+                fi
+            done < "$STATE_DIR/asus-hid"
+        fi
+
+        rm -rf "$STATE_DIR"
+        log "=== Post-wake hardware hook complete ==="
+        ;;
+
+    *)
+        echo "Usage: $0 {pre|post}" >&2
+        exit 2
+        ;;
+esac
+exit 0

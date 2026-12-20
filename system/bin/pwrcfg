@@ -1,0 +1,105 @@
+#!/bin/bash
+# pwrcfg — ROG Flow Z13 (GZ302EA) power, TDP (asus-armoury), undervolt & gufo CLI
+# Powered by z13ctl v1.4.5 + power-profiles-daemon
+
+set -euo pipefail
+
+set_ppd() {
+    command -v powerprofilesctl >/dev/null 2>&1 && powerprofilesctl set "$1" 2>/dev/null || true
+}
+
+apply_preset() {
+    local base="$1" pl1="$2" pl2="$3" pl3="$4" ppd="$5" force="${6:-0}"
+    z13ctl profile --set "$base"
+    # Apply PPD/platform_profile BEFORE custom TDP so firmware does not reset PPT limits/fan curves
+    set_ppd "$ppd"
+    if [[ "$force" == "1" ]]; then
+        z13ctl tdp --set "$pl1" --pl2 "$pl2" --pl3 "$pl3" --force
+    else
+        z13ctl tdp --set "$pl1" --pl2 "$pl2" --pl3 "$pl3"
+    fi
+}
+
+case "${1:-status}" in
+    emergency)        apply_preset quiet       28 32 45 power-saver ;;
+    battery)          apply_preset quiet       30 40 45 power-saver ;;
+    efficient)        apply_preset quiet       35 45 50 power-saver ;;
+    silent|quiet)     z13ctl profile --set quiet; set_ppd balanced ;;
+    balanced)         apply_preset balanced    45 60 65 balanced ;;
+    performance|turbo) apply_preset performance 60 75 80 performance ;;
+    gaming)           apply_preset performance 70 86 86 performance ;;
+    max|maximum)      apply_preset performance 80 92 93 performance 1 ;;
+    custom)           z13ctl profile --set custom ;;
+    status)
+        z13ctl status
+        echo "---"
+        echo "Undervolt:      $({ z13ctl undervolt --get 2>/dev/null || echo n/a; } | tr '\n' ' ')"
+        echo "PanelOverdrive: $(z13ctl paneloverdrive --get 2>/dev/null || echo n/a)"
+        echo "BootSound:      $(z13ctl bootsound --get 2>/dev/null || echo n/a)"
+        if command -v powerprofilesctl >/dev/null 2>&1; then
+            echo "PPD Profile:    $(powerprofilesctl get 2>/dev/null || echo n/a)"
+        fi
+        for d in /sys/class/drm/card*/device; do
+            if [[ -r "$d/mem_info_gtt_used" && -r "$d/mem_info_gtt_total" ]]; then
+                awk -v u="$(cat "$d/mem_info_gtt_used")" -v t="$(cat "$d/mem_info_gtt_total")" \
+                    -v b="$(cat "$d/gpu_busy_percent" 2>/dev/null || echo -1)" \
+                    'BEGIN { printf "GPU Memory:     %.1f / %.1f GiB (busy %s%%)\n", u/1073741824, t/1073741824, (b>=0?b:"?") }'
+                break
+            fi
+        done
+        for h in /sys/class/hwmon/hwmon*; do
+            if [[ "$(cat "$h/name" 2>/dev/null)" == "amdgpu" && -r "$h/power1_average" ]]; then
+                awk -v p="$(cat "$h/power1_average")" 'BEGIN { printf "APU Package:    %.1f W\n", p/1000000 }'
+                break
+            fi
+        done
+        ;;
+    auto)
+        ac_up=0
+        for ps in /sys/class/power_supply/*; do
+            [[ -f "$ps/type" && -f "$ps/online" ]] || continue
+            ptype=$(tr '[:upper:]' '[:lower:]' < "$ps/type" 2>/dev/null || true)
+            case "$ptype" in
+                mains|usb|usb_pd|usb_c|usb_pd_drp)
+                    [[ "$(cat "$ps/online" 2>/dev/null)" == "1" ]] && ac_up=1 && break
+                    ;;
+            esac
+        done
+        if [[ "$ac_up" == "1" ]]; then
+            apply_preset performance 60 75 80 performance
+        else
+            apply_preset quiet 35 45 50 power-saver
+        fi
+        ;;
+    tdp)        shift; z13ctl tdp "$@" ;;
+    uv|undervolt) shift; z13ctl undervolt "$@" ;;
+    fan|fancurve) shift; z13ctl fancurve "$@" ;;
+    battery-limit|limit) shift; z13ctl batterylimit "$@" ;;
+    overdrive)  shift; z13ctl paneloverdrive "$@" ;;
+    bootsound)  shift; z13ctl bootsound "$@" ;;
+    *)
+        cat <<'HELP'
+Usage: pwrcfg <command>
+
+Presets (asus-armoury PL1/PL2/PL3 + PPD):
+  emergency           28/32/45W  (power-saver)
+  battery             30/40/45W  (power-saver)
+  efficient           35/45/50W  (power-saver)
+  quiet|silent        Firmware quiet stock
+  balanced            45/60/65W  (balanced)
+  performance|turbo   60/75/80W  (performance)
+  gaming              70/86/86W  (performance)
+  max|maximum         80/92/93W  (performance, --force)
+  auto                AC->performance, Battery->efficient
+
+Direct z13ctl shortcuts:
+  status              Full APU/TDP/UV/GPU/Power telemetry
+  tdp [...]           e.g. pwrcfg tdp --set 55 --pl2 70 --pl3 80
+  uv|undervolt [...]  e.g. pwrcfg uv --set -25 / pwrcfg uv --reset
+  fan|fancurve [...]  e.g. pwrcfg fan --get / pwrcfg fan --reset
+  limit [...]         e.g. pwrcfg limit --set 80
+  overdrive [...]     e.g. pwrcfg overdrive --set 1
+  bootsound [...]     e.g. pwrcfg bootsound --set 0
+HELP
+        ;;
+esac

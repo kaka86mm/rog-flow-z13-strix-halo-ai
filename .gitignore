@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+
+# Local secrets & runtime configs
+*.env
+!*.env.example
+osmos.json
+!osmos.json.example
+*.local
+*.log
+
+# Model weights, caches, and binaries
+*.gguf
+*.safetensors
+*.bin
+*.q4nx
+*.deb
+*.tar.gz
+slots/
+
+# OS / IDE
+.DS_Store
+.vscode/
+.idea/

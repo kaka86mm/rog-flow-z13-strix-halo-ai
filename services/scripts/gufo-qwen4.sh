@@ -1,0 +1,85 @@
+#!/bin/bash
+# Optimized gufo Qwen4-35B-A3B (UD-Q4_K_XL + DFlash2 + mmproj) deployment for ROG Flow Z13 (Strix Halo 128G)
+# Keeps container name "gufo-flashnext" for full compatibility with llm-sleep-guard and command-center.
+# Usage:
+#   gufo-qwen4.sh                  # default: Qwen4-35B-A3B UD-Q4_K_XL + DFlash2
+#   SPEC=mtp gufo-qwen4.sh         # use built-in MTP self-drafting
+#   SPEC=off gufo-qwen4.sh         # autoregressive only
+#   SESSIONS=2 gufo-qwen4.sh       # override concurrency
+set -euo pipefail
+
+CONTAINER="${CONTAINER:-gufo-flashnext}"
+IMAGE="${IMAGE:-ghcr.io/gufo-org/toolboxes/gufo-runtime:latest}"
+PORT="${PORT:-8080}"
+BIND_ADDR="${BIND_ADDR:-127.0.0.1}"
+THINK="${THINK:-off}"
+SPEC="${SPEC:-dflash2}"
+SESSIONS="${SESSIONS:-3}"
+CONTEXT="${CONTEXT:-262144}"
+CACHE_DIR="${CACHE_DIR:-$HOME/gufo-cache-qwen4}"
+RAM_CACHE_BYTES="${RAM_CACHE_BYTES:-21474836480}"
+RAM_RESERVE_BYTES="${RAM_RESERVE_BYTES:-17179869184}"
+DISK_CACHE_BYTES="${DISK_CACHE_BYTES:-68719476736}"
+MODELS_DIR="${MODELS_DIR:-$HOME/models/gufo-models}"
+MODEL_SUBDIR="qwen4-35b-a3b-q4"
+
+RENDER_GID=$(stat -c %g /dev/kfd)
+VIDEO_GID=$(stat -c %g /dev/dri/card0 2>/dev/null || stat -c %g /dev/dri/card1 2>/dev/null || getent group video | cut -d: -f3 || stat -c %g /dev/dri/renderD128)
+
+mkdir -p "$CACHE_DIR"
+chown "$(id -u):$(id -g)" "$CACHE_DIR" 2>/dev/null || true
+
+EXTRA_DEVICES=()
+if [ -e /dev/accel/accel0 ]; then
+  EXTRA_DEVICES+=(--device /dev/accel/accel0)
+fi
+
+SPEC_ARGS=()
+EFFECTIVE_SPEC="$SPEC"
+if [ "$SPEC" = "dflash2" ] && [ -f "$MODELS_DIR/$MODEL_SUBDIR/Qwen4-35B-A3B-DFlash2-Q4_K_M.gguf" ]; then
+  SPEC_ARGS=(--speculative dflash2 --dflash-model "/models/$MODEL_SUBDIR/Qwen4-35B-A3B-DFlash2-Q4_K_M.gguf")
+elif [ "$SPEC" = "mtp" ]; then
+  SPEC_ARGS=(--speculative mtp)
+else
+  EFFECTIVE_SPEC="off"
+  SPEC_ARGS=(--speculative off)
+fi
+
+if docker inspect "$CONTAINER" >/dev/null 2>&1; then
+  docker stop -t 60 "$CONTAINER" >/dev/null 2>&1 || true
+  docker rm "$CONTAINER" >/dev/null 2>&1 || true
+fi
+
+docker run -d --name "$CONTAINER" \
+  --restart unless-stopped \
+  --ipc host \
+  --user "$(id -u):$(id -g)" \
+  -e HOME=/tmp \
+  -e XDG_CACHE_HOME=/cache/.xdg-cache \
+  -e GPU_MAX_HW_QUEUES=1 \
+  -e GUFO_MODELS_DIR=/models \
+  --device /dev/kfd --device /dev/dri "${EXTRA_DEVICES[@]}" \
+  --group-add "$RENDER_GID" --group-add "$VIDEO_GID" \
+  --ulimit memlock=-1 \
+  -p "${BIND_ADDR}:${PORT}:8080" \
+  -v "${MODELS_DIR}:/models:ro" \
+  -v "${CACHE_DIR}:/cache" \
+  "$IMAGE" \
+  gufo serve --host 0.0.0.0 --port 8080 --max-request-bytes 67108864 llm \
+  --model "/models/$MODEL_SUBDIR/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf" \
+  --mmproj "/models/$MODEL_SUBDIR/mmproj-BF16.gguf" \
+  --think "$THINK" \
+  "${SPEC_ARGS[@]}" \
+  --sessions "$SESSIONS" --context "$CONTEXT" \
+  --served-model-name qwen4-35b-a3b \
+  --served-model-name qwen3.8-flash-next \
+  --stall-timeout-ms 120000 \
+  --cache-ram-bytes "$RAM_CACHE_BYTES" \
+  --cache-ram-reserve-bytes "$RAM_RESERVE_BYTES" \
+  --cache-disk /cache --cache-disk-bytes "$DISK_CACHE_BYTES" --cache-disk-max-age 14d
+
+if [ "$CONTAINER" = "gufo-flashnext" ]; then
+  ln -sfn "$(readlink -f "$0")" "$HOME/gufo-restart.sh"
+fi
+
+echo "Started $CONTAINER (qwen4-35b-a3b, spec=$EFFECTIVE_SPEC, port=$PORT)"

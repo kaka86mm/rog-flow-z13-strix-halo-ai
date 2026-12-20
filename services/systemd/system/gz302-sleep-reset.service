@@ -1,0 +1,18 @@
+[Unit]
+Description=GZ302 hardware sleep preparation (NHI/xHCI/USB4 wakeup, ASUS HID, GL9755 sdhci-pci)
+DefaultDependencies=no
+After=llm-sleep-guard.service
+Before=sleep.target
+PartOf=sleep.target
+StopWhenUnneeded=yes
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/gz302-reset pre
+ExecStop=/usr/local/sbin/gz302-reset post
+TimeoutStartSec=30
+TimeoutStopSec=30
+
+[Install]
+WantedBy=sleep.target

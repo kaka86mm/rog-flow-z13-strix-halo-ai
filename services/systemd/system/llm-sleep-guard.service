@@ -1,0 +1,17 @@
+[Unit]
+Description=Stop GPU/NPU LLM services before sleep and restore after wake
+DefaultDependencies=no
+Before=sleep.target
+PartOf=sleep.target
+StopWhenUnneeded=yes
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/llm-sleep-guard pre
+ExecStop=/usr/local/sbin/llm-sleep-guard post
+TimeoutStartSec=210
+TimeoutStopSec=30
+
+[Install]
+WantedBy=sleep.target

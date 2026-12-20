@@ -1,0 +1,14 @@
+# Example GRUB_CMDLINE_LINUX_DEFAULT for ASUS ROG Flow Z13 (GZ302EA, Strix Halo 128GB)
+# Merge these parameters into /etc/default/grub and run: sudo update-grub
+#
+# Key flags explained:
+#   ttm.pages_limit=32505856      -> Unlock ~124 GiB GTT/TTM unified memory pool for ROCm GPU workloads
+#   amd_pstate=active             -> Enable AMD CPPC autonomous frequency scaling (better idle + turbo)
+#   amdgpu.dcdebugmask=0x600      -> Disable PSR/PSR-SU panel self-refresh stutter & flicker on Z13 180Hz eDP
+#   kho=off                       -> Disable Kernel Handover (prevents suspend/hibernate regressions on 7.0 kernels)
+#   resume=PARTUUID=<PARTUUID>    -> (Optional) Swapfile partition PARTUUID for 5-min s2idle -> hibernate
+#   resume_offset=<SWAP_OFFSET>   -> (Optional) Physical offset from `sudo filefrag -v /swap.img`
+
+GRUB_CMDLINE_LINUX_DEFAULT="ttm.pages_limit=32505856 quiet splash amd_pstate=active amdgpu.dcdebugmask=0x600 kho=off"
+# With swapfile hibernation enabled:
+# GRUB_CMDLINE_LINUX_DEFAULT="ttm.pages_limit=32505856 quiet splash amd_pstate=active amdgpu.dcdebugmask=0x600 resume=PARTUUID=<YOUR_SWAP_PARTUUID> resume_offset=<YOUR_SWAP_OFFSET> kho=off"

@@ -1,0 +1,158 @@
+#!/bin/bash
+# Stop GPU/NPU LLM services cleanly BEFORE sleep.target (while user.slice is
+# still unfrozen) and restore only those that were running after wake.
+#
+# Covers:
+#   - Docker container: gufo-flashnext (ROCm/KFD + NPU + ~98GB GTT)
+#   - System services:  llama-embed.service, llama-rerank.service (Vulkan GPU)
+#   - User services:    z13-router.service (:8082), osmos-muse-glimmer.service (:8081, ROCm), flm-decision.service (XDNA2 NPU)
+
+set -euo pipefail
+
+LOG_TAG="llm-sleep-guard"
+STATE_DIR="/run/llm-sleep-guard"
+[ -f /etc/default/llm-sleep-guard ] && source /etc/default/llm-sleep-guard
+USER_NAME="${LLM_USER:-$(id -nu 1000 2>/dev/null || echo root)}"
+DOCKER_CT="gufo-flashnext"
+RESUME_UNIT="llm-sleep-resume-gufo.service"
+SYS_UNITS=(llama-embed.service llama-rerank.service)
+USER_UNITS=(z13-router.service osmos-muse-glimmer.service flm-decision.service)
+
+log() { logger -t "$LOG_TAG" "$*"; }
+
+user_systemctl() {
+    systemctl --machine="${USER_NAME}@.host" --user "$@"
+}
+
+is_active_or_starting() {
+    case "${1:-}" in
+        active|activating|reloading) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+stop_services() {
+    mkdir -p "$STATE_DIR"
+    : > "$STATE_DIR/docker"
+    : > "$STATE_DIR/sys-units"
+    : > "$STATE_DIR/user-units"
+
+    log "=== Pre-sleep LLM/NPU guard starting ==="
+
+    # 1. Check & cancel any in-flight async Docker resume job (rapid re-sleep race)
+    resume_state=$(systemctl is-active "$RESUME_UNIT" 2>/dev/null || true)
+    need_docker_restore=0
+    if is_active_or_starting "$resume_state"; then
+        log "Cancelling in-flight $RESUME_UNIT (state=$resume_state)"
+        need_docker_restore=1
+        systemctl stop "$RESUME_UNIT" 2>/dev/null || true
+    fi
+
+    # 2. Stop user NPU/GPU services (must run BEFORE systemd-sleep freezes user.slice)
+    for unit in "${USER_UNITS[@]}"; do
+        u_state=$(user_systemctl is-active "$unit" 2>/dev/null || true)
+        if is_active_or_starting "$u_state"; then
+            log "Stopping user unit $unit ($USER_NAME, state=$u_state)"
+            echo "$unit" >> "$STATE_DIR/user-units"
+            local_t=45
+            [[ "$unit" == "osmos-muse-glimmer.service" ]] && local_t=125
+            timeout "$local_t" systemctl --machine="${USER_NAME}@.host" --user stop "$unit" 2>/dev/null || \
+                log "WARN: failed or timed out stopping user unit $unit"
+        fi
+    done
+
+    # 3. Stop system GPU LLM services
+    for unit in "${SYS_UNITS[@]}"; do
+        s_state=$(systemctl is-active "$unit" 2>/dev/null || true)
+        if is_active_or_starting "$s_state"; then
+            log "Stopping system unit $unit (state=$s_state)"
+            echo "$unit" >> "$STATE_DIR/sys-units"
+            timeout 30 systemctl stop "$unit" 2>/dev/null || \
+                log "WARN: failed or timed out stopping system unit $unit"
+        fi
+    done
+
+    # 4. Stop main LLM Docker container (~98GB GTT + KFD + NPU)
+    if command -v docker >/dev/null 2>&1; then
+        ct_status=$(docker inspect -f '{{.State.Status}}' "$DOCKER_CT" 2>/dev/null || echo "")
+        if [[ "$ct_status" == "running" || "$ct_status" == "restarting" || "$need_docker_restore" -eq 1 ]]; then
+            echo "$DOCKER_CT" >> "$STATE_DIR/docker"
+            if [[ "$ct_status" == "running" || "$ct_status" == "restarting" ]]; then
+                log "Stopping Docker container $DOCKER_CT (status=$ct_status)"
+                timeout 120 docker stop -t 30 "$DOCKER_CT" >/dev/null 2>&1 || \
+                    log "WARN: failed or timed out stopping Docker container $DOCKER_CT"
+            elif [[ "$need_docker_restore" -eq 1 ]]; then
+                sleep 0.5
+                ct_status=$(docker inspect -f '{{.State.Status}}' "$DOCKER_CT" 2>/dev/null || echo "")
+                if [[ "$ct_status" == "running" || "$ct_status" == "restarting" ]]; then
+                    log "Stopping Docker container $DOCKER_CT after cancelled resume (status=$ct_status)"
+                    timeout 120 docker stop -t 30 "$DOCKER_CT" >/dev/null 2>&1 || \
+                        log "WARN: failed or timed out stopping Docker container $DOCKER_CT"
+                fi
+            fi
+        fi
+    fi
+
+    log "=== Pre-sleep LLM/NPU guard complete ==="
+}
+
+restore_services() {
+    if [[ ! -d "$STATE_DIR" ]]; then
+        exit 0
+    fi
+
+    # Avoid restarting heavy services if system is shutting down / rebooting
+    if systemctl list-jobs --no-legend 2>/dev/null | grep -qE ' (shutdown|poweroff|reboot|halt)\.target '; then
+        log "System shutdown/reboot in progress; skipping LLM/NPU restore"
+        rm -rf "$STATE_DIR"
+        exit 0
+    fi
+
+    log "=== Post-wake LLM/NPU restore starting ==="
+
+    # 1. Restore system GPU LLM services (non-blocking)
+    if [[ -f "$STATE_DIR/sys-units" ]]; then
+        while IFS= read -r unit; do
+            [[ -n "$unit" ]] || continue
+            log "Starting system unit $unit"
+            systemctl start --no-block "$unit" 2>/dev/null || \
+                log "WARN: failed to start system unit $unit"
+        done < "$STATE_DIR/sys-units"
+    fi
+
+    # 2. Restore user NPU services (user.slice is already thawed after sleep.target stops)
+    if [[ -f "$STATE_DIR/user-units" ]]; then
+        while IFS= read -r unit; do
+            [[ -n "$unit" ]] || continue
+            log "Starting user unit $unit ($USER_NAME)"
+            user_systemctl start --no-block "$unit" 2>/dev/null || \
+                log "WARN: failed to start user unit $unit"
+        done < <(tac "$STATE_DIR/user-units")
+    fi
+
+    # 3. Restore Docker container in its own transient unit so it never blocks wake
+    #    and is never killed by unit cleanup
+    if [[ -f "$STATE_DIR/docker" ]] && DOCKER_BIN=$(command -v docker 2>/dev/null); then
+        while IFS= read -r ct; do
+            [[ -n "$ct" ]] || continue
+            log "Starting Docker container $ct asynchronously"
+            systemctl reset-failed "$RESUME_UNIT" 2>/dev/null || true
+            systemd-run --no-block --collect --unit="$RESUME_UNIT" \
+                --description="Restore $ct container after sleep" \
+                "$DOCKER_BIN" start "$ct" >/dev/null 2>&1 || \
+                log "WARN: failed to schedule start for Docker container $ct"
+        done < "$STATE_DIR/docker"
+    fi
+
+    rm -rf "$STATE_DIR"
+    log "=== Post-wake LLM/NPU restore complete ==="
+}
+
+case "${1:-}" in
+    pre)  stop_services ;;
+    post) restore_services ;;
+    *)
+        echo "Usage: $0 {pre|post}" >&2
+        exit 2
+        ;;
+esac

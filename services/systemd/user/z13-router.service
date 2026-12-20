@@ -1,0 +1,14 @@
+[Unit]
+Description=Z13 System-1 (Jev NPU) x System-2 (Qwen4 + Muse) Smart Router Gateway (:8082)
+After=flm-decision.service osmos-muse-glimmer.service
+
+[Service]
+Type=simple
+Environment=Z13_ENV_FILE=%h/gufo-ops/z13-router.env
+ExecStart=%h/gufo-ops/z13-router.sh
+TimeoutStopSec=15
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target

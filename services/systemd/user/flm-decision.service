@@ -1,0 +1,18 @@
+[Unit]
+Description=FastFlowLM XDNA2 NPU Decision Model Server (System One)
+
+[Service]
+Type=simple
+Environment=FLM_DISABLE_UPDATE_CHECK=1
+Environment=MODEL=d1-omni:2b
+Environment=HOST=127.0.0.1
+Environment=PORT=52625
+Environment=PMODE=performance
+EnvironmentFile=-%h/gufo-ops/flm-decision.env
+ExecStart=%h/gufo-ops/flm-decision.sh
+LimitMEMLOCK=infinity
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target

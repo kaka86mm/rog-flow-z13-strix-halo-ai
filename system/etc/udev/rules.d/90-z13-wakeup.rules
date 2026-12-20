@@ -1,0 +1,7 @@
+# Prevent touchscreen/stylus (ELAN9008), sensor hub (ITE8353), phantom PS/2 (atkbd),
+# and ASUS lightbar (0b05:18c6) from generating spurious wakeup events while lid is closed.
+# Lid switch (PNP0C0D), power button (PNP0C0C/gpio-keys), and RTC alarmtimer stay enabled.
+ACTION=="add|change", SUBSYSTEM=="i2c", KERNEL=="i2c-ELAN9008:*", ATTR{power/wakeup}="disabled"
+ACTION=="add|change", SUBSYSTEM=="i2c", KERNEL=="i2c-ITE8353:*", ATTR{power/wakeup}="disabled"
+ACTION=="add|change", SUBSYSTEM=="serio", DRIVER=="atkbd", ATTR{power/wakeup}="disabled"
+ACTION=="add|change", SUBSYSTEM=="usb", ATTR{idVendor}=="0b05", ATTR{idProduct}=="18c6", ATTR{power/wakeup}="disabled"

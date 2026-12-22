@@ -40,6 +40,7 @@ jobs:
           find router dashboard system/bin -name '*.py' -print0 | xargs -0 -n1 python3 -m py_compile
           python3 -m json.tool examples/pi-models.json.example >/dev/null
           python3 -m json.tool services/scripts/osmos.json.example >/dev/null
+          python3 -m json.tool services/scripts/osmos-meta-int4.json.example >/dev/null
 
       - name: Router unit & 38 integration suites
         run: python3 router/tests/test_z13_router.py

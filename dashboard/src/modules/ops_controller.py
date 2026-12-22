@@ -1052,10 +1052,64 @@ class JevController:
 # =============================================================================
 # 4. Muse Glimmer 1.5 Controller (osmos-muse-glimmer.service, :8081)
 # =============================================================================
+def _default_muse_slots_dir(env_file: Path | None = None, home: Path | None = None) -> Path:
+    env = os.environ.get("Z13_MUSE_SLOTS_DIR")
+    if env:
+        return Path(env)
+    h = home or Path.home()
+    ef = env_file or (h / "gufo-ops/osmos-muse.env")
+    if ef.is_file():
+        cfg_val = None
+        slots_val = None
+        try:
+            for raw in ef.read_text(encoding="utf-8", errors="replace").splitlines():
+                line = raw.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                k, v = line.split("=", 1)
+                k = k.strip()
+                v = v.strip()
+                if v and v[0] in ('"', "'"):
+                    q = v[0]
+                    end_q = v.find(q, 1)
+                    v = v[1:end_q] if end_q > 0 else v[1:]
+                elif " #" in v:
+                    v = v.split(" #", 1)[0].strip()
+                if k == "Z13_MUSE_SLOTS_DIR" and v:
+                    slots_val = v
+                elif k == "CONFIG" and v:
+                    cfg_val = v
+        except Exception:
+            pass
+        if slots_val:
+            return Path(os.path.expandvars(os.path.expanduser(slots_val)))
+        if cfg_val:
+            cfg_path = Path(os.path.expandvars(os.path.expanduser(cfg_val)))
+            if cfg_path.is_file():
+                try:
+                    data = json.loads(cfg_path.read_text(encoding="utf-8"))
+                    s_dir = data.get("slots") if isinstance(data, dict) else None
+                    if isinstance(s_dir, str) and s_dir.strip():
+                        p = Path(os.path.expandvars(os.path.expanduser(s_dir.strip())))
+                        return p if p.is_absolute() else (cfg_path.parent / p)
+                except Exception:
+                    pass
+            return cfg_path.parent / "slots"
+    if (h / "models/muse-glimmer-1.5-int4/osmos.json").is_file():
+        return h / "models/muse-glimmer-1.5-int4/slots"
+    return h / "models/muse-glimmer-1.5-osmos/slots"
+
+
 class MuseController:
     SERVICE = "osmos-muse-glimmer.service"
     PORT = _MUSE_PORT
-    SLOTS_DIR = Path(os.environ.get("Z13_MUSE_SLOTS_DIR", str(Path.home() / "models/muse-glimmer-1.5-osmos/slots")))
+    ENV_FILE = Path.home() / "gufo-ops/osmos-muse.env"
+    SLOTS_DIR = None
+
+    def _slots_dir(self) -> Path:
+        if self.SLOTS_DIR is not None:
+            return Path(self.SLOTS_DIR)
+        return _default_muse_slots_dir(self.ENV_FILE)
 
     def __init__(self, notifier=None):
         self.notifier = notifier
@@ -1142,9 +1196,10 @@ class MuseController:
 
     def _disk_slots_gib(self):
         try:
-            if not self.SLOTS_DIR.exists():
+            sdir = self._slots_dir()
+            if not sdir.exists():
                 return 0.0
-            tot = sum(f.stat().st_size for f in self.SLOTS_DIR.rglob("*") if f.is_file())
+            tot = sum(f.stat().st_size for f in sdir.rglob("*") if f.is_file())
             return tot / (1024 ** 3)
         except Exception:
             return 0.0

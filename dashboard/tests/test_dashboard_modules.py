@@ -16,7 +16,7 @@ sys.path.insert(0, str(DASHBOARD_SRC))
 
 from modules.config import ConfigManager
 from modules.llm_controller import LLMController
-from modules.ops_controller import ClashController, JevController, NodeBabyLinkController, OpsManager
+from modules.ops_controller import ClashController, JevController, MuseController, NodeBabyLinkController, OpsManager
 from modules.power_controller import PowerController
 
 
@@ -130,6 +130,25 @@ class TestLLMControllerNoDocker(unittest.TestCase):
             self.assertFalse(llm.available)
             self.assertFalse(llm.is_running())
             mock_run.assert_not_called()
+
+
+class TestMuseSlotsDirResolution(unittest.TestCase):
+    def test_reads_config_from_env_file_dynamically(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            custom_slots = root / "custom-slots"
+            custom_slots.mkdir()
+            (custom_slots / "s0.bin").write_bytes(b"x" * 1024)
+            cfg = root / "osmos.json"
+            cfg.write_text(f'{{"slots": "{custom_slots}"}}\n', encoding="utf-8")
+            ef = root / "osmos-muse.env"
+            ef.write_text(f'CONFIG="{cfg}" # override\n', encoding="utf-8")
+            with mock.patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("Z13_MUSE_SLOTS_DIR", None)
+                mc = MuseController(DummyNotifier())
+                mc.ENV_FILE = ef
+                self.assertEqual(mc._slots_dir(), custom_slots)
+                self.assertGreater(mc._disk_slots_gib(), 0.0)
 
 
 if __name__ == "__main__":

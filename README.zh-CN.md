@@ -5,7 +5,7 @@
 专为 **华硕 ROG Flow Z13 (GZ302EA — AMD Ryzen AI Max+ 395 / Radeon 8060S `gfx1151` 40 CU / XDNA2 NPU / 128 GiB LPDDR5X-8000)** 打造的完整开源工程套件，包含：
 1. **Flow Z13 全套 Linux 硬件与电源/内存优化配置**（内核启动项、amdgpu initramfs、`memlock` 无限制配置、S0i3 深度睡眠 + 5 分钟休眠、防误唤醒 udev、休眠前安全释放 GPU/NPU 守卫、60/180Hz 自动切换、TDP/降压 CLI）
 2. **NPU + GPU 异构本地 AI 全家桶与智能网关 `z13-router` v2.6.1**（Jev NPU 80ms 四维路由含思考升级/可选 NSFW 分流/解耦高危护栏 × Qwen4-35B-A3B 快车道 × Muse Glimmer 1.5 30B 1M 上下文深车道 + 毫秒级可抢占影子预热、双后端 OpenAI 全协议归一、独立 `.env` 自动加载与局域网白名单支持）
-3. **`libosmos v0.33.0` gfx1151 专项算子与调度补丁集**（`fq4.o` 全核 0 溢出 W4A8 WMMA、`NW=4` `BM=64` + `RN=4` `BN=64` `S=4`、3 级 `32K→4K` 1M 注意力省 `~2 GiB` 显存、16-wave SWA/Global/DFlash 注意力、ViT-G/14 `Q4_1`/`Q8_0` 全链融合降至 `275.3 ms`、2048-tok 零拷贝回滚、非破坏并发槽位复用与 `WAIT_MS=50ms` 快速中止）
+3. **`libosmos v0.33.0` gfx1151 专项算子、15 节点分支树与原生 Meta INT4 补丁集**（合入 `v0.35.1` 0-ULP 加固、`fq4.o` 全核 0 溢出 W4A8 WMMA、`NW=4` `BM=64` + `RN=4` `BN=64` `S=4`、3 级 `32K→4K` 1M 注意力省 `~2 GiB` 显存、16-wave SWA/Global/DFlash 注意力、融合解码/校验 Attention-to-FQ4、ViT-G/14 `Q4_1`/`Q8_0` 多核重排与全链融合、`Prompt Lookup` + **降序概率 CDF 耦合采样 + 自适应 `DraftBackoff` + 15 节点分支树 DFlash-2 验证 + 动态 164K 会话短名单与草稿微融合**、**4 分片并行交错直读 Meta 原版 INT4 Safetensors 与二进制 Tokenizer 缓存**、2048-tok 零拷贝回滚、非破坏并发槽位复用与 `WAIT_MS=50ms` 快速中止）
 4. **Strix Halo Command Center v8.8.3 桌面控制中心**（PyQt6 托盘 + `--show` 直启模式 + 明暗自适应 + 中英文实时切换 + 可选运维工具未安装自动隐藏 + 网关/模型监控与独立电池 AI 守卫）
 
 ---
@@ -40,11 +40,12 @@ flowchart LR
 
 | 指标 | 真机实测 | 说明 |
 |---|---:|---|
-| **Muse Glimmer 1.5 (`:8081`) 单流解码** | **`76.7 tok/s`** | DFlash-2（单轮均接受 `6.35` tok，`Q8_0` `conv_proj` `12.31 ms`，融合 Softcap，`M=16` verify `70.1–71.1 ms`） |
-| **Muse Glimmer 1.5 (`:8081`) 四路并发** | **`140.8–168.8 tok/s`** | `osmos-serve` `S=4` 批处理（`RN=4` `BN=64` `nt_blks=1` 提速 `+5.25%`，0-ULP 贪心一致） |
-| **Muse Glimmer 1.5 (`:8081`) 冷预填充** | **`603–614 tok/s`** | `OSMOS_MG_FAST_PREFILL=1`（`fq4.o` 全核 0 溢出：`GS=256` `RM=2` + `GS=64/128` `blds<4,4,16>` + 16-wave SWA/Global 注意力） |
-| **Muse Global `Q4_1` / `Q8_0` 注意力 (`@64K`)** | **`2.91×` 解码 / `+30.8%` 预填充** | `v_pk_fma_f16` `Q4_1` + 显式隔离 `mg16` `Q8_0` + 3 级 `32K→4K` 1M 分块（1M 总占 `18.29 GiB`，省 `1.98 GiB`） |
-| **Muse ViT-G/14 视觉编码 (`448×448`)** | **`345.9 ms → 275.3 ms`** | **`-20.4%`**，全链融合 `Q4_1`/`Q8_0` QK+2D-RoPE / V-tile + `ffn_up+GELU` + `attn_out+残差` + `ffn_down+残差`（0-ULP 一致） |
+| **Muse Glimmer 1.5 (`:8081`) 原生 Meta INT4** | **`5.39 s` 冷启 · `23.85 GiB`** | 4 分片并行交错直读 Meta `fractional_q4` + 二进制 Tokenizer 缓存（冷启较 `8.66 s` 再降 **`-37.8%`**，比 Gufo 省 `3.14 GiB`，100% 兼容 GGUF） |
+| **Muse Glimmer 1.5 (`:8081`) 单流解码** | **`56.2–88.8 tok/s`** | **15 节点分支树 DFlash-2** + 降序概率 CDF 耦合 + 动态 164K Tile 短名单 + Prompt Lookup（`code_greedy` `43.0 → 56.2 tok/s` **`+30.6%`**，`code_edit` `192.7 tok/s`，`test_mg_dflash_gpu` `72.0` INT4 / `88.8 tok/s` GGUF，全路 SHA-256 / 0-ULP 逐 bit 一致） |
+| **Muse Glimmer 1.5 (`:8081`) 四路并发** | **`148.0–168.8 tok/s`** | `osmos-serve` `S=4` 批处理（原生 Meta INT4 `148.0` vs GGUF `140.8`，0-ULP 贪心一致） |
+| **Muse Glimmer 1.5 (`:8081`) 冷预填充** | **`598–614 tok/s`** | `OSMOS_MG_FAST_PREFILL=1`（`11.1K` 冷预填充 `598.4 tok/s`，`2.3K–3.8K` `603–614 tok/s`，`fq4.o` 全核 0 溢出） |
+| **Muse Global `Q4_1` / `Q8_0` 注意力 (`@64K`)** | **`2.91×` 解码 / `+30.8%` 预填充** | `v_pk_fma_f16` `Q4_1` + 显式隔离 `mg16` `Q8_0` + 3 级 `32K→4K` 1M 分块（1M 基础总占 `18.29 GiB`，省 `1.98 GiB`） |
+| **Muse ViT-G/14 视觉编码 (`448×448`)** | **`803 ms` 加载 · `275 ms` 编码** | 多核并行 `Q4_1`/`Q8_0` 重排 + 全链融合视觉管线（编码 `-20.4%`，0-ULP 一致，0 字节泄漏） |
 | **Muse 混推最大 ITL 抖动** | **`7,270 ms → 567 ms`** | 降幅 **`12.8×`**，中位 ITL `81.8 ms`，纯预填充 0 回归 |
 | **Muse 并发换出槽位命中（5.3K tok）** | **`174–280 ms` vs `8.9 s`** | **`32–51×` 提速**（2048-tok 零拷贝回滚 + 非破坏 `slots_read_stream` + 4 路 64-bit `fast_hash64`） |
 | **Jev NPU (`:52625`, `d1-omni:2b`) 决策** | **`78–84 ms`** | 快/深双路由（`0.87–0.99` 置信度）+ 破坏性命令拦截（`risk=0.95`） |
@@ -79,7 +80,7 @@ flowchart LR
 - **`gufo` Docker 运行时**（Qwen4-35B-A3B 快车道）：https://github.com/gufo-org（`ghcr.io/gufo-org/toolboxes/gufo-runtime:latest`），并将当前用户加入组：`sudo usermod -aG docker,render,video $USER`。
 - **FastFlowLM (`flm`)**（XDNA2 NPU 决策服务）：https://github.com/FastFlowLM/FastFlowLM — 安装后执行 `flm pull d1-omni:2b`（国内可选环境变量 `FLM_USE_MODELSCOPE=1` 或 `--modelscope 1`）。
 - **`z13ctl`**（可选，用于华硕 TDP/降压/RGB/`pwrcfg`）：https://github.com/dahui/z13ctl — 运行 `sudo z13ctl setup` 完成免 root 权限配置。
-- **模型权重**：自行下载 Qwen4-35B-A3B (`UD-Q4_K_XL` + 可选 `DFlash2` 与 `mmproj-BF16`) 至 `~/models/gufo-models/qwen4-35b-a3b-q4/`，Muse Glimmer 1.5 30B（主模型 + DFlash-2 + mmproj）至 `~/models/muse-glimmer-1.5-osmos/`。
+- **模型权重**：自行下载 Qwen4-35B-A3B (`UD-Q4_K_XL` + 可选 `DFlash2` 与 `mmproj-BF16`) 至 `~/models/gufo-models/qwen4-35b-a3b-q4/`；Muse Glimmer 1.5 30B 推荐使用 **Meta 官方原版 INT4 Safetensors**（`INT4/` + `assistant/`）放置于 `~/models/muse-glimmer-1.5-int4/`（启动脚本与控制中心自动优先识别），亦 100% 兼容 GGUF 放置于 `~/models/muse-glimmer-1.5-osmos/`。
 
 ---
 
@@ -101,9 +102,10 @@ cd rog-flow-z13-strix-halo-ai
 # 3. 参考 system/etc/default/grub.z13.example 合并内核启动项（32G/64G 机型请按需调小 ttm.pages_limit）后重启
 sudo update-grub && sudo reboot
 
-# 4. 配置 Muse osmos.json、拉取 NPU 模型、启动 Qwen4 容器并启用用户服务
-cp ~/gufo-ops/osmos.json.example ~/models/muse-glimmer-1.5-osmos/osmos.json
-# 按实际 GGUF 路径编辑 ~/models/muse-glimmer-1.5-osmos/osmos.json
+# 4. 配置 Muse osmos.json（存在原生 Meta INT4 配置时自动优先使用，否则回退 GGUF）、拉取 NPU 模型、启动 Qwen4 容器并启用用户服务
+cp ~/gufo-ops/osmos-meta-int4.json.example ~/models/muse-glimmer-1.5-int4/osmos.json
+# （如使用 GGUF 包：cp ~/gufo-ops/osmos.json.example ~/models/muse-glimmer-1.5-osmos/osmos.json）
+# 按实际权重路径编辑 osmos.json
 flm pull d1-omni:2b
 ~/gufo-ops/gufo-qwen4.sh
 systemctl --user enable --now flm-decision.service osmos-muse-glimmer.service z13-router.service

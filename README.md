@@ -36,11 +36,12 @@ flowchart LR
 
 | Metric | Measured Result | Notes |
 |---|---:|---|
-| **Muse Glimmer 1.5 (`:8081`) Decode (Single)** | **`76.7 tok/s`** | DFlash-2 (`avg=6.35` tok/rnd, `Q8_0` `conv_proj` `12.31 ms`, `M=16` verify `70.1–71.1 ms`, fused softcap) |
-| **Muse Glimmer 1.5 (`:8081`) Decode (4-Lane)** | **`140.8–168.8 agg tok/s`** | Batched `S=4` (`RN=4` `BN=64` `nt_blks=1` `+5.25%` on `M=64` verify, 0-ULP exact) |
-| **Muse Glimmer 1.5 (`:8081`) Cold Prefill** | **`603–614 tok/s`** | `OSMOS_MG_FAST_PREFILL=1` (`fq4.o` 0-spill: `GS=256` `RM=2` + `GS=64/128` `blds<4,4,16>` + 16-wave SWA/Global attn) |
-| **Muse Global `Q4_1` / `Q8_0` Attention (`@64K`)** | **`2.91×` decode / `+30.8%` prefill** | Packed `v_pk_fma_f16` `Q4_1` + scoped `mg16` `Q8_0` + 3-tier `32K→4K` 1M chunking (`18.29 GiB` held) |
-| **Muse ViT-G/14 Vision Encode (`448×448`)** | **`345.9 ms → 275.3 ms`** | **`-20.4%`**, full fused `Q4_1`/`Q8_0` QK+2D-RoPE, V-tile, `attn_out+res`, `ffn_up+GELU`, `ffn_down+res` (`0-ULP` exact) |
+| **Muse Glimmer 1.5 (`:8081`) Native Meta INT4** | **`5.39 s` boot · `23.85 GiB`** | 4-shard parallel Meta `fractional_q4` loader + binary tokenizer cache (`-37.8%` boot vs `8.66 s`, `-3.14 GiB` vs Gufo `26.99 GiB`, 0 re-quant drift, 100% GGUF compatible) |
+| **Muse Glimmer 1.5 (`:8081`) Decode (Single)** | **`56.2–88.8 tok/s`** | **15-node branching tree DFlash-2** + descending-CDF coupling + dynamic 164K tile shortlist + Prompt Lookup (`code_greedy` `43.0 → 56.2 tok/s` `+30.6%`; `code_edit` `192.7 tok/s`; `test_mg_dflash_gpu` `72.0` INT4 / `88.8 tok/s` GGUF, 0-ULP / SHA-256 exact) |
+| **Muse Glimmer 1.5 (`:8081`) Decode (4-Lane)** | **`148.0–168.8 agg tok/s`** | Batched `S=4` (`RN=4` `BN=64` `nt_blks=1`, Native Meta INT4 `148.0` vs GGUF `140.8`, 0-ULP exact) |
+| **Muse Glimmer 1.5 (`:8081`) Cold Prefill** | **`598–614 tok/s`** | `OSMOS_MG_FAST_PREFILL=1` (`11.1K` cold `598.4 tok/s`; `2.3K–3.8K` `603–614 tok/s`; 0-spill `fq4.o`) |
+| **Muse Global `Q4_1` / `Q8_0` Attention (`@64K`)** | **`2.91×` decode / `+30.8%` prefill** | Packed `v_pk_fma_f16` `Q4_1` + scoped `mg16` `Q8_0` + 3-tier `32K→4K` 1M chunking (`18.29 GiB` base held) |
+| **Muse ViT-G/14 Vision Encode (`448×448`)** | **`803 ms` load · `275 ms` encode** | Multi-core `Q4_1`/`Q8_0` repack + full fused vision pipeline (`-20.4%` encode, 0-ULP exact, 0 B leaked) |
 | **Muse Mixed Prefill+Decode Max ITL** | **`7,270 ms → 567 ms`** | **`12.8×` reduction**, median ITL `81.8 ms`, 0% pure prefill regression |
 | **Muse Concurrent Evicted Slot Hit (5.3K tok)** | **`174–280 ms` vs `8.9 s`** | **`32–51×` faster** via non-destructive `slots_read_stream`, 2048-tok zero-copy rollback & 4-way `fast_hash64` |
 | **Jev NPU (`:52625`, `d1-omni:2b`) Routing** | **`78–84 ms`** | 2-way route (`0.87–0.99` conf) + destructive guardrail (`0.95` risk, `0` out tok) |
@@ -81,6 +82,7 @@ flowchart LR
   - Packed `v_pk_fma_f16` `Q4_1` + explicitly-scoped `mg16` `Q8_0` (keeping MiniCPM5 on `dec16`), 2-wave `fa_mg16_one` (`2.91×` @64K), 16-wave cooperative SWA & Global prefill (`+23–31%` @64K), 3-tier `32K→4K` 1M chunking (`18.29 GiB` held, `-1.98 GiB`), and 16-wave `pv_accum16_masked` on `attn_df16`.
   - Fused `fq4_mat_softcap` LM-head (`-25.8 MiB/verify`, `n<=64`), single-pass `q4x_df_topk_fast_prob` (`0 / 50` spills in `q4x_dflash.o`), load-time lossless `Q8_0` DFlash-2 `conv_proj` (`-99 MiB`), `2048`-tok drafter ring rollback parity, and `ViT-G/14` full-pipeline fused `Q4_1`/`Q8_0` QK+2D-RoPE / V-tile / `ffn_up+GELU` / `attn_out+res` / `ffn_down+res` (`275.3 ms` `448×448`, `-20.4%`, 0-ULP exact).
   - Mixed prefill+decode dynamic 256-token chunking (`12.8×` max ITL drop, mixed interleaving regression test), **2048-token zero-copy rollback** (with `prompt_end` & bounded-reply safety), **non-destructive concurrent `slots_read_stream`** with `slots_pin` protection (`32–51×` faster concurrent evicted-slot hits), 4-way 64-bit `fast_hash64` (`v2`, ~35 GB/s), `WAIT_MS=50ms` fast cancel, and `osmos-api`/ATEM parser hardening (mid-conversation `developer` role, untyped & `Optional[Model]` MCP JSON schemas, generic `to=tool`).
+  - **Gufo-Inspired Hybrid Decode, 15-Node Branching Tree & Native Meta Original INT4 Safetensors**: Direct 4-shard parallel interleaved Meta `fractional_q4` Safetensors + `assistant/` DFlash-2 + Shard-4 ViT-G/14 + stat-validated binary tokenizer cache (`5.39 s` cold boot `-37.8%`, `803 ms` ViT load, `23.85 GiB` 1M-ctx, zero re-quantization drift, 100% GGUF backward-compatible); backported `libosmos v0.35.1` 0-ULP WMMA/attention hardening; zero-GPU-cost **Prompt Lookup**; **exact descending-probability CDF sampler** + adaptive `DraftBackoff`; **15-node branching tree DFlash-2 verification** (`fa_mg16_tree_kernel` + single-launch `mg_compact_kv_taps`, greedy & coupled sampled, `code_greedy` `+30.6%` to `56.2 tok/s`, up to `72.0` INT4 / `88.8 tok/s` GGUF, 100% SHA-256 / 0-ULP exact); **dynamic 164K session-aware FQ4 tile shortlist** + drafter micro-fusions (`fq4_df_conv_quant` + paired K/V seeding, `10.8 ms` draft); and **fused decode/verify Attention-to-FQ4**.
 
 ### 4. Strix Halo Command Center v8.8.3 (`dashboard/`)
 - Adaptive Light/Dark + Bilingual (**English / 简体中文**) PyQt6 tray app & dashboard (`--show` flag opens the window directly without AppIndicator):
@@ -114,7 +116,7 @@ Install these external runtimes separately under their own licenses before start
 - **`gufo` Docker runtime** (Qwen4-35B-A3B fast lane): https://github.com/gufo-org (`ghcr.io/gufo-org/toolboxes/gufo-runtime:latest`) + Docker (`sudo usermod -aG docker,render,video $USER`).
 - **FastFlowLM (`flm`)** (XDNA2 NPU Jev router): https://github.com/FastFlowLM/FastFlowLM — then run `flm pull d1-omni:2b`.
 - **`z13ctl`** (optional, for ASUS TDP/undervolt/RGB/`pwrcfg`): https://github.com/dahui/z13ctl — run `sudo z13ctl setup` for non-root hardware access.
-- **Model weights** (download GGUFs separately): Qwen4-35B-A3B (`UD-Q4_K_XL` + optional `DFlash2` & `mmproj-BF16`) into `~/models/gufo-models/qwen4-35b-a3b-q4/`, and Muse Glimmer 1.5 30B (`Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf` + `dflash-...` + `mmproj-...`) into `~/models/muse-glimmer-1.5-osmos/`.
+- **Model weights** (download separately): Qwen4-35B-A3B (`UD-Q4_K_XL` + optional `DFlash2` & `mmproj-BF16`) into `~/models/gufo-models/qwen4-35b-a3b-q4/`, and Muse Glimmer 1.5 30B either as **Meta Official INT4 Safetensors** (`INT4/` + `assistant/`) into `~/models/muse-glimmer-1.5-int4/` *(recommended, auto-preferred)* or as GGUFs (`Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf` + `dflash-...` + `mmproj-...`) into `~/models/muse-glimmer-1.5-osmos/`.
 
 ---
 
@@ -136,9 +138,10 @@ cd rog-flow-z13-strix-halo-ai
 # 3. Merge GRUB flags from system/etc/default/grub.z13.example (scale ttm.pages_limit for 32/64GB units), then reboot
 sudo update-grub && sudo reboot
 
-# 4. Prepare your Muse config, pull NPU model, launch Qwen4 container, and enable user services
-cp ~/gufo-ops/osmos.json.example ~/models/muse-glimmer-1.5-osmos/osmos.json
-# Edit ~/models/muse-glimmer-1.5-osmos/osmos.json with your GGUF paths
+# 4. Prepare your Muse config (auto-prefers Native Meta INT4 when present, else GGUF), pull NPU model, launch Qwen4, and enable user services
+cp ~/gufo-ops/osmos-meta-int4.json.example ~/models/muse-glimmer-1.5-int4/osmos.json
+# (Or for GGUF pack: cp ~/gufo-ops/osmos.json.example ~/models/muse-glimmer-1.5-osmos/osmos.json)
+# Edit osmos.json with your real model paths
 flm pull d1-omni:2b
 ~/gufo-ops/gufo-qwen4.sh
 systemctl --user enable --now flm-decision.service osmos-muse-glimmer.service z13-router.service

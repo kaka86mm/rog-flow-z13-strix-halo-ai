@@ -133,6 +133,7 @@ install_services() {
     install -Dm755 "$REPO_ROOT/services/scripts/$s" "$OPS_DIR/$s"
   done
   install -Dm644 "$REPO_ROOT/services/scripts/osmos.json.example" "$OPS_DIR/osmos.json.example"
+  install -Dm644 "$REPO_ROOT/services/scripts/osmos-meta-int4.json.example" "$OPS_DIR/osmos-meta-int4.json.example"
   install -Dm755 "$REPO_ROOT/system/bin/pwrcfg" "$LOCAL_BIN/pwrcfg"
   install -Dm755 "$REPO_ROOT/system/bin/z13-refresh-switcher.py" "$LOCAL_BIN/z13-refresh-switcher.py"
 
@@ -207,7 +208,10 @@ PY
   echo "    Python deps for --services: sudo apt install -y python3-httpx python3-gi"
   echo "      (On Ubuntu 24.04 LTS, apt python3-httpx is 0.26; if needed, install httpx>=0.27 via a venv or pipx.)"
   echo "    Next steps once models & runtimes are ready:"
-  echo "      1. Copy $OPS_DIR/osmos.json.example -> ~/models/muse-glimmer-1.5-osmos/osmos.json and set real GGUF paths."
+  echo "      1. Configure Muse pack (auto-prefers native Meta INT4 when present, else GGUF):"
+  echo "         - Native Meta INT4: cp $OPS_DIR/osmos-meta-int4.json.example ~/models/muse-glimmer-1.5-int4/osmos.json"
+  echo "         - GGUF pack:        cp $OPS_DIR/osmos.json.example ~/models/muse-glimmer-1.5-osmos/osmos.json"
+  echo "         (Edit the copied osmos.json with your real model paths.)"
   echo "      2. Pull Jev NPU model:  flm pull d1-omni:2b"
   echo "      3. Start Qwen4 container: $OPS_DIR/gufo-qwen4.sh"
   echo "      4. Enable user services:  systemctl --user enable --now flm-decision.service osmos-muse-glimmer.service z13-router.service"

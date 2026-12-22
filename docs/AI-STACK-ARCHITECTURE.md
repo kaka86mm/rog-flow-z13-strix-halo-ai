@@ -12,12 +12,12 @@ The Strix Halo 128GB platform has a unique superpower: **121.5 GiB of unified me
 |---|---:|---|---:|---|
 | **Jev (`d1-omni:2b`)** | `:52625` | XDNA2 NPU | `~4.2 GiB` | **System 1**: ~80 ms zero-output-token structured probability router (`noul`/`choice`/`score`) + guardrail + native image/audio |
 | **Qwen4-35B-A3B (`UD-Q4_K_XL` + DFlash2)** | `:8080` | 8060S GPU | `~38.7 GiB` GTT | **System 2 Fast Lane**: 3B-active MoE (`THINK=off`), ultra-low TTFT (`61–150 ms`), 256K ctx — handles ~75% of routine Q&A/code |
-| **Muse Glimmer 1.5 (`30B Dense` + DFlash-2 + ViT-G/14)** | `:8081` | 8060S GPU | `~22.8 GiB` GTT* | **System 2 Deep Lane**: full 30B dense reasoning + **1M native context** (`Q4_1` QAT KV, `4.06 GiB`, full `FAST_PREFILL` + FQ4 fusion) + strong vision |
+| **Muse Glimmer 1.5 (`30B Dense` + DFlash-2 + ViT-G/14)** | `:8081` | 8060S GPU | `~23.85 GiB` GTT* | **System 2 Deep Lane**: full 30B dense reasoning + **1M native context** (`Q4_1` QAT KV, `4.06 GiB`, full `FAST_PREFILL` + FQ4 fusion) + strong vision |
 | **Z13 Router (`z13-router.py`)** | `:8082` | CPU | `~33 MiB` | OpenAI proxy, GPU Gate, Session Affinity, Shadow Warmup, Prometheus `/metrics` |
 | **OS + Desktop + Command Center + Kernel/Page Cache** | — | — | `~14 GiB` | Ubuntu 26.04 GNOME + PyQt6 tray (`~11 GiB`) + kernel slabs/page cache (`~3 GiB`) |
 | **Total Resident** | — | — | **`~80 GiB`** | **`~40 GiB` free headroom, `Swap = 0 B`** |
 
-> \* **Muse footprint breakdown**: `18.29 GiB` is the base 30B model + 1M `Q4_1` KV pool + scratch (`test_mg_safety_gpu`); full live process GTT (`~22.8 GiB`) additionally includes the DFlash-2 drafter (`~2.0 GiB`), ViT-G/14 `mmproj` (`~2.0 GiB`), and ROCm runtime buffers.
+> \* **Muse footprint breakdown**: `18.29 GiB` is the base 30B model + 1M `Q4_1` KV pool + scratch (`test_mg_safety_gpu`); full live process GTT (`23.85 GiB` on Native Meta INT4 / `23.89 GiB` on GGUF) additionally includes the DFlash-2 drafter (`~2.0 GiB`), ViT-G/14 `mmproj` (`~2.0 GiB`), and ROCm runtime buffers.
 
 ### Why is `Qwen4-35B-A3B UD-Q4_K_XL` 34 GiB on disk?
 Inspection of both GGUF shards reveals **no quantization bug** — the model actually has **`56.38B` total parameters** (`5.14 bpw` average):

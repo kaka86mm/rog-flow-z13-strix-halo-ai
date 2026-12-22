@@ -14,6 +14,8 @@ __pycache__/
 !*.env.example
 osmos.json
 !osmos.json.example
+osmos-meta-int4.json
+!osmos-meta-int4.json.example
 examples/pi-models.json
 !examples/pi-models.json.example
 *.local

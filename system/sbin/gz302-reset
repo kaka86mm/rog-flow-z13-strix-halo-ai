@@ -20,9 +20,17 @@ set -euo pipefail
 LOG_TAG="gz302-reset"
 SDHCI_PCI_DRIVER="/sys/bus/pci/drivers/sdhci-pci"
 STATE_DIR="/run/gz302-suspend"
-USB4_BRIDGES=(0000:00:01.1 0000:00:01.2)
+[ -f /etc/default/gz302-reset ] && source /etc/default/gz302-reset
+declare -p USB4_BRIDGES >/dev/null 2>&1 || USB4_BRIDGES=(0000:00:01.1 0000:00:01.2)
+XHCI_SKIP_PATTERN="${XHCI_SKIP_PATTERN:-c4:00.4}"
 
 log() { logger -t "$LOG_TAG" "$*"; }
+
+record_once() {
+    local file="$1" item="$2"
+    touch "$file"
+    grep -qxF "$item" "$file" 2>/dev/null || echo "$item" >> "$file"
+}
 
 disable_pci_wakeup() {
     local dev_name="$1"
@@ -34,7 +42,7 @@ disable_pci_wakeup() {
         current=$(<"$wake_file")
         if [[ "$current" == "enabled" ]]; then
             log "Disabling wakeup on $label $dev_name"
-            echo "$dev_name" >> "$state_file"
+            record_once "$state_file" "$dev_name"
             echo "disabled" > "$wake_file" 2>/dev/null || true
         fi
     fi
@@ -61,7 +69,7 @@ case "${1:-}" in
         # 1. Disable Thunderbolt/NHI & USB4 PCIe root bridge wakeup
         # ---------------------------------------------------------------
         log "Disabling Thunderbolt/NHI and USB4 bridge wakeup sources..."
-        : > "$STATE_DIR/nhi-wakeup"
+        touch "$STATE_DIR/nhi-wakeup"
         for dev in /sys/bus/pci/devices/*; do
             [[ -f "$dev/class" ]] || continue
             local_class=$(<"$dev/class")
@@ -71,8 +79,11 @@ case "${1:-}" in
             fi
         done
         for br in "${USB4_BRIDGES[@]}"; do
-            [[ -d "/sys/bus/pci/devices/$br" ]] || continue
-            disable_pci_wakeup "$br" "$STATE_DIR/nhi-wakeup" "USB4 bridge"
+            [[ -f "/sys/bus/pci/devices/$br/class" ]] || continue
+            # 0x060400 = PCI-to-PCI bridge (guard against non-Z13 BDF reuse)
+            if [[ "$(<"/sys/bus/pci/devices/$br/class")" == "0x060400" ]]; then
+                disable_pci_wakeup "$br" "$STATE_DIR/nhi-wakeup" "USB4 bridge"
+            fi
         done
 
         # ---------------------------------------------------------------
@@ -83,14 +94,14 @@ case "${1:-}" in
         # Disabling c6:00.0/3/4 prevents spurious lid-closed wakeups and
         # xHCI resume races (lid switch & power button still wake the host).
         log "Constraining xHCI wakeup sources..."
-        : > "$STATE_DIR/xhc-wakeup"
+        touch "$STATE_DIR/xhc-wakeup"
         for dev in /sys/bus/pci/devices/*; do
             [[ -f "$dev/class" ]] || continue
             local_class=$(<"$dev/class")
             # 0x0c0330 = xHCI USB controller
             if [[ "$local_class" == "0x0c0330" ]]; then
                 dev_name=$(basename "$dev")
-                [[ "$dev_name" == *"c4:00.4"* ]] && continue
+                [[ -n "$XHCI_SKIP_PATTERN" && "$dev_name" == *"$XHCI_SKIP_PATTERN"* ]] && continue
                 disable_pci_wakeup "$dev_name" "$STATE_DIR/xhc-wakeup" "xHCI"
             fi
         done
@@ -101,7 +112,9 @@ case "${1:-}" in
         # Prevents touchscreen/stylus (ELAN9008), sensor hub (ITE8353), phantom
         # i8042 atkbd, and ASUS lightbar from interrupting the 5-min s2idle->hibernate
         # countdown while the magnetic folio cover is closed.
-        for wake_file in             /sys/bus/i2c/devices/i2c-ELAN9008:*/power/wakeup             /sys/bus/i2c/devices/i2c-ITE8353:*/power/wakeup; do
+        for wake_file in \
+            /sys/bus/i2c/devices/i2c-ELAN9008:*/power/wakeup \
+            /sys/bus/i2c/devices/i2c-ITE8353:*/power/wakeup; do
             [[ -f "$wake_file" ]] || continue
             if [[ "$(<"$wake_file")" == "enabled" ]]; then
                 log "Disabling wakeup on I2C $(basename "$(dirname "$(dirname "$wake_file")")")"
@@ -127,27 +140,33 @@ case "${1:-}" in
         # 3. Unbind ASUS HID devices to prevent ENOMEM on resume
         # ---------------------------------------------------------------
         log "Unbinding ASUS HID devices..."
-        : > "$STATE_DIR/asus-hid"
+        touch "$STATE_DIR/asus-hid"
         for hid_dev in /sys/bus/hid/devices/0003:0B05:*; do
             [[ -e "$hid_dev" ]] || continue
             dev_name=$(basename "$hid_dev")
             if [[ -e "$hid_dev/driver" ]]; then
                 driver_name=$(basename "$(readlink "$hid_dev/driver")")
                 log "Unbinding HID $dev_name (driver: $driver_name)"
-                printf '%s\t%s\n' "$dev_name" "$driver_name" >> "$STATE_DIR/asus-hid"
+                record_once "$STATE_DIR/asus-hid" "$(printf '%s\t%s' "$dev_name" "$driver_name")"
                 echo "$dev_name" > "$hid_dev/driver/unbind" 2>/dev/null || true
             fi
         done
 
         # ---------------------------------------------------------------
-        # 4. Cleanly unmount & unbind sdhci-pci (GL9755)
+        # 4. Cleanly unmount & unbind sdhci-pci (Genesys Logic GL9755, 17a0:9755)
         # ---------------------------------------------------------------
         log "Unbinding sdhci-pci controllers..."
-        : > "$STATE_DIR/sdhci-pci-devices"
+        touch "$STATE_DIR/sdhci-pci-devices"
         if [[ -d "$SDHCI_PCI_DRIVER" ]]; then
             for pci_link in "$SDHCI_PCI_DRIVER"/0000:*; do
                 [[ -e "$pci_link" ]] || continue
                 pci_dev=$(basename "$pci_link")
+                # Restrict to Genesys Logic GL9755 microSD controller (avoid touching eMMC/other SDHCI)
+                pci_vid=$(<"/sys/bus/pci/devices/$pci_dev/vendor" 2>/dev/null || true)
+                pci_did=$(<"/sys/bus/pci/devices/$pci_dev/device" 2>/dev/null || true)
+                if [[ "$pci_vid" != "0x17a0" || "$pci_did" != "0x9755" ]]; then
+                    continue
+                fi
                 busy=0
 
                 # Cleanly unmount any mounted partitions belonging to this controller
@@ -156,6 +175,13 @@ case "${1:-}" in
                     blk_real=$(readlink -f "$blk/device" 2>/dev/null || true)
                     [[ "$blk_real" == *"/$pci_dev/"* ]] || continue
                     blk_name=$(basename "$blk")
+
+                    # Skip if backed by dm-crypt / LVM / mdraid holders
+                    if compgen -G "$blk/holders/*" >/dev/null 2>&1 || compgen -G "$blk/${blk_name}p*/holders/*" >/dev/null 2>&1; then
+                        log "WARN: /dev/$blk_name has active device-mapper/RAID holders; skipping sdhci-pci unbind for $pci_dev"
+                        busy=1
+                        break
+                    fi
 
                     while IFS= read -r mnt; do
                         [[ -n "$mnt" ]] || continue
@@ -173,7 +199,7 @@ case "${1:-}" in
 
                 if [[ "$busy" -eq 0 ]]; then
                     log "Unbinding sdhci-pci $pci_dev"
-                    echo "$pci_dev" >> "$STATE_DIR/sdhci-pci-devices"
+                    record_once "$STATE_DIR/sdhci-pci-devices" "$pci_dev"
                     echo "$pci_dev" > "$SDHCI_PCI_DRIVER/unbind" 2>/dev/null || true
                 fi
             done

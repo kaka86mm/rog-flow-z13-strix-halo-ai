@@ -5,6 +5,7 @@ Description=Meta Muse Glimmer 1.5 30B (libosmos gfx1151 + DFlash-2 + ViT-G/14, :
 Type=simple
 Environment=GPU_MAX_HW_QUEUES=1
 Environment=OSMOS_MG_FAST_PREFILL=1
+Environment=OSMOS_SAMPLE_DESC_CDF=1
 Environment=HOST=127.0.0.1
 Environment=PORT=8081
 Environment=CTX=1m

@@ -38,7 +38,7 @@ flowchart LR
 |---|---:|---|
 | **Muse Glimmer 1.5 (`:8081`) Native Meta INT4** | **`5.39 s` boot · `23.85 GiB`** | 4-shard parallel Meta `fractional_q4` loader + binary tokenizer cache (`-37.8%` boot vs `8.66 s`, `-3.14 GiB` vs Gufo `26.99 GiB`, 0 re-quant drift, 100% GGUF compatible) |
 | **Muse Glimmer 1.5 (`:8081`) Decode (Single)** | **`56.2–88.8 tok/s`** | **15-node branching tree DFlash-2** + descending-CDF coupling + dynamic 164K tile shortlist + Prompt Lookup (`code_greedy` `43.0 → 56.2 tok/s` `+30.6%`; `code_edit` `192.7 tok/s`; `test_mg_dflash_gpu` `72.0` INT4 / `88.8 tok/s` GGUF, 0-ULP / SHA-256 exact) |
-| **Muse Glimmer 1.5 (`:8081`) Decode (4-Lane)** | **`148.0–168.8 agg tok/s`** | Batched `S=4` (`RN=4` `BN=64` `nt_blks=1`, Native Meta INT4 `148.0` vs GGUF `140.8`, 0-ULP exact) |
+| **Muse Glimmer 1.5 (`:8081`) Decode (4-Lane)** | **`140.8–148.0 agg tok/s`** | Batched `S=4` (`RN=4` `BN=64` `nt_blks=1`, Native Meta INT4 `148.0` vs GGUF `140.8`, 0-ULP exact) |
 | **Muse Glimmer 1.5 (`:8081`) Cold Prefill** | **`598–614 tok/s`** | `OSMOS_MG_FAST_PREFILL=1` (`11.1K` cold `598.4 tok/s`; `2.3K–3.8K` `603–614 tok/s`; 0-spill `fq4.o`) |
 | **Muse Global `Q4_1` / `Q8_0` Attention (`@64K`)** | **`2.91×` decode / `+30.8%` prefill** | Packed `v_pk_fma_f16` `Q4_1` + scoped `mg16` `Q8_0` + 3-tier `32K→4K` 1M chunking (`18.29 GiB` base held) |
 | **Muse ViT-G/14 Vision Encode (`448×448`)** | **`803 ms` load · `275 ms` encode** | Multi-core `Q4_1`/`Q8_0` repack + full fused vision pipeline (`-20.4%` encode, 0-ULP exact, 0 B leaked) |
@@ -73,14 +73,14 @@ flowchart LR
   - **Preemptible Idle Shadow Prefix Warmup (`Qwen4 → Muse`)**: Captures raw TCP socket prior to `Connection: close` detachment, aborts live `osmos-api` (`WAIT_MS=50ms`) prefill within `~320 ms` on foreground arrival without falsely marking warmed or colliding on the GPU bus; dual CoT prefix-hash validation (`include_reasoning=True/False`) + `first_msg_sig` continuity checks and per-session locked `reasoning_effort`.
   - **Full Dual-Backend OpenAI Protocol Parity & Slow-Client Isolation**: Normalizes `developer` role, `max_completion_tokens`, `reasoning_effort: "off" -> "none"`, and `input_text`/`input_image` for Qwen4; sanitizes `max_tokens: null`/`<=0`, `seed: -1`, `stop`, penalties, `tool_choice`, `thinking`, and `chat_template_kwargs` across `auto`, failover, and explicit Muse; dynamically registers custom `Z13_QWEN4_MODEL`/`Z13_MUSE_MODEL`; detects in-band SSE `{"error": ...}`; releases `GpuGate` before slow non-streaming writes & commits session state before final response flush.
   - **Same-Backend-Parallel / Cross-Backend-Exclusive `GpuGate`**: Preserves `S=4` Muse & `S=3` Qwen4 batching with strict backend alternation fairness and zero 8080/8081 LPDDR5X bus collisions.
-  - Standalone `Z13_ENV_FILE` autoload, automatic `ConnectError` failover retry, 64 MiB request cap (`413`), hardened chunked POST & strict `NaN`/`Inf` validation, DNS-rebinding `Host` protection (`403` on foreign Host when listening on loopback; opt-in LAN via `Z13_HOST=0.0.0.0` + `Z13_ALLOWED_HOSTS`) + localhost-only `Origin` CORS (`403` on cross-origin `POST /admin/*`), Prometheus `/metrics`, and live `POST /admin/config` persistence.
-  - Automated unit + **38 edge-case integration test suites** (`router/tests/test_z13_router.py`), plus client setup template (`examples/pi-models.json.example` → `~/.pi/agent/models.json`).
+  - Standalone `Z13_ENV_FILE` autoload, automatic `ConnectError` failover retry, 64 MiB request cap (`413`), bounded header/body timeouts & concurrency guard (`128`), hardened chunked POST & strict `NaN`/`Inf` validation, DNS-rebinding `Host` protection (`403` on foreign Host when listening on loopback; opt-in LAN via `Z13_HOST=0.0.0.0` + `Z13_ALLOWED_HOSTS` + `Z13_ADMIN_TOKEN` bearer auth for remote `/admin/*`, `/stats`, `/metrics`) + localhost-only `Origin` CORS (`403` on cross-origin loopback POSTs), Prometheus `/metrics`, and live `POST /admin/config` persistence.
+  - Automated unit + integration test suites (`router/tests/test_z13_router.py`), plus client setup template (`examples/pi-models.json.example` → `~/.pi/agent/models.json`).
 
 ### 3. `libosmos v0.33.0` gfx1151 Optimization Patchset (`patches/`)
 - **`patches/libosmos-0.33.0-gfx1151-muse-glimmer.patch`**: Exact clean unified diff against upstream `libosmos v0.33.0`:
-  - Zero-spill (`0 / 147` kernels in `fq4.o`) W4A8 FQ4 WMMA + BLDS kernels: `NW=4` (`BM=64`, `104` CTAs) for `M<=16` verify, `RN=4` (`BN=64`, `nt_blks=1`) for `S=4` `M=64` verify (`+5.25%` `140.8 agg tok/s`), `GS=256` `RM=2` + zero-spill `GS=64/128` `blds<4,4,16>` (`603–614 tok/s` prefill), `n=2..16` `RN=1` DFlash SwiGLU, + upstream 1-ULP `rms_quant_vec4_kernel` bugfix.
+  - Zero-spill (`0` spilling kernels in `fq4.o`) W4A8 FQ4 WMMA + BLDS kernels: `NW=4` (`BM=64`, `104` CTAs) for `M<=16` verify, `RN=4` (`BN=64`, `nt_blks=1`) for `S=4` `M=64` verify (`+5.25%` `140.8 agg tok/s`), `GS=256` `RM=2` + zero-spill `GS=64/128` `blds<4,4,16>` (`603–614 tok/s` prefill), `n=2..16` `RN=1` DFlash SwiGLU, + upstream 1-ULP `rms_quant_vec4_kernel` bugfix.
   - Packed `v_pk_fma_f16` `Q4_1` + explicitly-scoped `mg16` `Q8_0` (keeping MiniCPM5 on `dec16`), 2-wave `fa_mg16_one` (`2.91×` @64K), 16-wave cooperative SWA & Global prefill (`+23–31%` @64K), 3-tier `32K→4K` 1M chunking (`18.29 GiB` held, `-1.98 GiB`), and 16-wave `pv_accum16_masked` on `attn_df16`.
-  - Fused `fq4_mat_softcap` LM-head (`-25.8 MiB/verify`, `n<=64`), single-pass `q4x_df_topk_fast_prob` (`0 / 50` spills in `q4x_dflash.o`), load-time lossless `Q8_0` DFlash-2 `conv_proj` (`-99 MiB`), `2048`-tok drafter ring rollback parity, and `ViT-G/14` full-pipeline fused `Q4_1`/`Q8_0` QK+2D-RoPE / V-tile / `ffn_up+GELU` / `attn_out+res` / `ffn_down+res` (`275.3 ms` `448×448`, `-20.4%`, 0-ULP exact).
+  - Fused `fq4_mat_softcap` LM-head (`-25.8 MiB/verify`, `n<=64`), single-pass `q4x_df_topk_fast_prob` (`0` spilling kernels in `q4x_dflash.o`), load-time lossless `Q8_0` DFlash-2 `conv_proj` (`-99 MiB`), `2048`-tok drafter ring rollback parity, and `ViT-G/14` full-pipeline fused `Q4_1`/`Q8_0` QK+2D-RoPE / V-tile / `ffn_up+GELU` / `attn_out+res` / `ffn_down+res` (`275.3 ms` `448×448`, `-20.4%`, 0-ULP exact).
   - Mixed prefill+decode dynamic 256-token chunking (`12.8×` max ITL drop, mixed interleaving regression test), **2048-token zero-copy rollback** (with `prompt_end` & bounded-reply safety), **non-destructive concurrent `slots_read_stream`** with `slots_pin` protection (`32–51×` faster concurrent evicted-slot hits), 4-way 64-bit `fast_hash64` (`v2`, ~35 GB/s), `WAIT_MS=50ms` fast cancel, and `osmos-api`/ATEM parser hardening (mid-conversation `developer` role, untyped & `Optional[Model]` MCP JSON schemas, generic `to=tool`).
   - **Gufo-Inspired Hybrid Decode, 15-Node Branching Tree & Native Meta Original INT4 Safetensors**: Direct 4-shard parallel interleaved Meta `fractional_q4` Safetensors + `assistant/` DFlash-2 + Shard-4 ViT-G/14 + stat-validated binary tokenizer cache (`5.39 s` cold boot `-37.8%`, `803 ms` ViT load, `23.85 GiB` 1M-ctx, zero re-quantization drift, 100% GGUF backward-compatible); backported `libosmos v0.35.1` 0-ULP WMMA/attention hardening; zero-GPU-cost **Prompt Lookup**; **exact descending-probability CDF sampler** + adaptive `DraftBackoff`; **15-node branching tree DFlash-2 verification** (`fa_mg16_tree_kernel` + single-launch `mg_compact_kv_taps`, greedy & coupled sampled, `code_greedy` `+30.6%` to `56.2 tok/s`, up to `72.0` INT4 / `88.8 tok/s` GGUF, 100% SHA-256 / 0-ULP exact); **dynamic 164K session-aware FQ4 tile shortlist** + drafter micro-fusions (`fq4_df_conv_quant` + paired K/V seeding, `10.8 ms` draft); and **fused decode/verify Attention-to-FQ4**.
 
@@ -133,22 +133,27 @@ git clone https://github.com/kaka86mm/rog-flow-z13-strix-halo-ai.git
 cd rog-flow-z13-strix-halo-ai
 
 # 2. Install Z13 hardware/memlock/sleep optimizations, AI scripts, and Command Center
+#    (Add --dry-run to preview first; 5-min hibernate sleep.conf is only installed if resume= is active or --force is passed.)
 ./scripts/install.sh --all
 
-# 3. Merge GRUB flags from system/etc/default/grub.z13.example (scale ttm.pages_limit for 32/64GB units), then reboot
+# 3. Add your user to GPU/Docker groups, merge GRUB flags from system/etc/default/grub.z13.example
+#    (scale ttm.pages_limit for 32/64GB units), then reboot so group memberships & TTM limits take effect
+sudo usermod -aG docker,render,video "$USER"
 sudo update-grub && sudo reboot
 
-# 4. Prepare your Muse config (auto-prefers Native Meta INT4 when present, else GGUF), pull NPU model, launch Qwen4, and enable user services
+# 4. After reboot: configure Muse (auto-prefers Native Meta INT4; relative paths work out of the box when INT4/ & assistant/ live here),
+#    pull the NPU model, launch Qwen4 (accepts either UD-Q4_K_XL/ subdir or flat folder), and enable user services
+mkdir -p ~/models/muse-glimmer-1.5-int4
 cp ~/gufo-ops/osmos-meta-int4.json.example ~/models/muse-glimmer-1.5-int4/osmos.json
-# (Or for GGUF pack: cp ~/gufo-ops/osmos.json.example ~/models/muse-glimmer-1.5-osmos/osmos.json)
-# Edit osmos.json with your real model paths
+# (Or for GGUF pack: mkdir -p ~/models/muse-glimmer-1.5-osmos && cp ~/gufo-ops/osmos.json.example ~/models/muse-glimmer-1.5-osmos/osmos.json and edit paths)
 flm pull d1-omni:2b
 ~/gufo-ops/gufo-qwen4.sh
 systemctl --user enable --now flm-decision.service osmos-muse-glimmer.service z13-router.service
 # Optional (GNOME only):
 systemctl --user enable --now z13-refresh.service
 
-# 5. Run the router & dashboard automated test suites
+# 5. Run the router & dashboard automated test suites from the repo directory
+cd rog-flow-z13-strix-halo-ai
 ./router/tests/test_z13_router.py
 python3 ./dashboard/tests/test_dashboard_modules.py
 

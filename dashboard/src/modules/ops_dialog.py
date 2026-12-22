@@ -722,9 +722,14 @@ class OpsMaintenanceDialog(QDialog):
 
         # Apply Router card
         rst = rtr.get("state", "stopped")
-        rlbl = self._t("st_degraded") if rst == "warning" else (self._t(f"st_{rst}") if f"st_{rst}" in ("st_serving", "st_loading", "st_stopped") else rst.upper())
+        rtr_installed = rst != "not_installed"
+        rlbl = (
+            self._t("st_not_installed") if not rtr_installed
+            else self._t("st_degraded") if rst == "warning"
+            else (self._t(f"st_{rst}") if f"st_{rst}" in ("st_serving", "st_loading", "st_stopped") else rst.upper())
+        )
         b_up = rtr.get("backends_up", 0)
-        _set_badge(self._rtr_badge, f"●  {rlbl} · v{rtr.get('version', '--')} · {b_up}/3", rst)
+        _set_badge(self._rtr_badge, f"●  {rlbl} · v{rtr.get('version', '--')} · {b_up}/3", "stopped" if not rtr_installed else rst)
         self._rtr_ep_val.setText(f"127.0.0.1:{rtr.get('port', 8082)}/v1 · up {self._fmt_up(rtr.get('uptime_secs'))}")
         b = rtr.get("backends") or {}
         self._rtr_be_val.setText(
@@ -759,7 +764,7 @@ class OpsMaintenanceDialog(QDialog):
 
         self._rtr_nsfw_btn.blockSignals(True)
         self._rtr_nsfw_btn.setEnabled(rtr_up)
-        self._rtr_nsfw_btn.setChecked(bool(cfg.get("route_nsfw_to_muse", True)))
+        self._rtr_nsfw_btn.setChecked(bool(cfg.get("route_nsfw_to_muse", False)))
         self._rtr_nsfw_btn.blockSignals(False)
 
         cur_eff = cfg.get("warmup_effort", "medium")
@@ -771,16 +776,21 @@ class OpsMaintenanceDialog(QDialog):
 
         sync_service_buttons(
             self._rtr_ctl_btns["start"], self._rtr_ctl_btns["stop"], self._rtr_ctl_btns["restart"],
-            rst, mode=self._theme_mode, busy=("router" in self._svc_busy), compact=False,
+            rst, mode=self._theme_mode, busy=("router" in self._svc_busy), avail=rtr_installed, compact=False,
         )
         rtr_test_ok = rtr_up and ("rtr_test" not in self._svc_busy)
         _set_btn_style(self._rtr_test_btn, "btn_green" if rtr_test_ok else "btn", rtr_test_ok, "zap", "emerald", 12, self._theme_mode)
 
         # Apply Muse card
         mst = muse.get("state", "stopped")
-        mlbl = self._t(f"st_{mst}") if f"st_{mst}" in ("st_serving", "st_loading", "st_stopped") else mst.upper()
-        ctx_m = f"{muse.get('context_length', 1048576) // 1048576}M" if muse.get("context_length", 0) >= 1048576 else f"{muse.get('context_length', 0) // 1024}K"
-        _set_badge(self._muse_badge, f"●  {mlbl} · glimmer_1_5 · {ctx_m}", mst)
+        muse_installed = mst != "not_installed"
+        mlbl = (
+            self._t("st_not_installed") if not muse_installed
+            else (self._t(f"st_{mst}") if f"st_{mst}" in ("st_serving", "st_loading", "st_stopped") else mst.upper())
+        )
+        ctx_len = muse.get("context_length") or 1048576
+        ctx_m = f"{ctx_len // 1048576}M" if ctx_len >= 1048576 else f"{ctx_len // 1024}K"
+        _set_badge(self._muse_badge, f"●  {mlbl} · glimmer_1_5 · {ctx_m}", "stopped" if not muse_installed else mst)
         self._muse_eng_val.setText(f"osmos v{muse.get('version', '--')} · {ctx_m} ctx · up {self._fmt_up(muse.get('uptime_secs'))}")
         self._muse_slt_val.setText(f"run {muse.get('running', 0)}/4 · SSD {muse.get('disk_slots_gib', 0):.2f} GiB · stuck {muse.get('loop_stuck', 0)}")
         ptps = f"{muse['prefill_tps']:.0f}" if muse.get("prefill_tps") else "--"
@@ -791,7 +801,7 @@ class OpsMaintenanceDialog(QDialog):
         )
         sync_service_buttons(
             self._muse_ctl_btns["start"], self._muse_ctl_btns["stop"], self._muse_ctl_btns["restart"],
-            mst, mode=self._theme_mode, busy=("muse" in self._svc_busy), compact=False,
+            mst, mode=self._theme_mode, busy=("muse" in self._svc_busy), avail=muse_installed, compact=False,
         )
         muse_up = mst == "serving" and ("muse_bench" not in self._svc_busy)
         _set_btn_style(self._muse_bench_btn, "btn_sky" if muse_up else "btn", muse_up, "activity", "sky", 12, self._theme_mode)
@@ -1017,8 +1027,13 @@ class OpsMaintenanceDialog(QDialog):
         if self._closed:
             return
         self._last_jev = st
-        st_lbl = self._t(f"st_{st['state']}") if f"st_{st['state']}" in ("st_serving", "st_loading", "st_stopped") else st["state"].upper()
-        _set_badge(self._jev_badge, f"●  {st_lbl} · {st['model']}", st["state"])
+        jst = st.get("state", "stopped")
+        jev_installed = jst != "not_installed"
+        st_lbl = (
+            self._t("st_not_installed") if not jev_installed
+            else (self._t(f"st_{jst}") if f"st_{jst}" in ("st_serving", "st_loading", "st_stopped") else jst.upper())
+        )
+        _set_badge(self._jev_badge, f"●  {st_lbl} · {st['model']}", "stopped" if not jev_installed else jst)
         self._jev_model_val.setText(st["model"])
         self._jev_endpoint_val.setText(f"http://{st['host']}:{st['port']}/v1/systemone")
         npu_txt = f"{st['npu_platform']} ({st['npu_cols']}) · FW {st['npu_fw']}" if st["npu_ok"] else self._t("st_unavailable")
@@ -1042,7 +1057,7 @@ class OpsMaintenanceDialog(QDialog):
 
         sync_service_buttons(
             self._jev_ctl_btns["start"], self._jev_ctl_btns["stop"], self._jev_ctl_btns["restart"],
-            st["state"], mode=self._theme_mode, busy=("jev" in self._svc_busy), compact=False,
+            jst, mode=self._theme_mode, busy=("jev" in self._svc_busy), avail=jev_installed, compact=False,
         )
         jev_running = st["state"] in ("serving", "loading")
         _set_btn_style(self._jev_test_btn, "btn_green" if jev_running else "btn", jev_running, "zap", "emerald", 12, self._theme_mode)

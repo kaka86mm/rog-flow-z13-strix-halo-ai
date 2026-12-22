@@ -71,6 +71,7 @@ class PowerController:
         self.rgb = rgb_ctrl
         self.llm = llm_ctrl
         self.muse = muse_ctrl
+        self._sudo_denied = False
         self.available = self.check_available()
         self.current_profile = self._read_current_profile()
         self._auto_enabled = False
@@ -98,7 +99,7 @@ class PowerController:
     def check_available(self):
         if not shutil.which("z13ctl"):
             return False
-        result = self._run_z13ctl(["z13ctl", "status"], timeout=5)
+        result = self._run_z13ctl(["z13ctl", "status"], timeout=5, allow_sudo=False)
         return bool(result and result.returncode == 0)
 
     def refresh_availability(self):
@@ -116,7 +117,7 @@ class PowerController:
         )
         return False
 
-    def _run_z13ctl(self, args, timeout=10):
+    def _run_z13ctl(self, args, timeout=10, allow_sudo=True):
         try:
             result = subprocess.run(
                 args,
@@ -130,6 +131,8 @@ class PowerController:
             return result
         err_txt = ((result.stderr or "") + "\n" + (result.stdout or "")).lower() if result else ""
         if result is None or any(k in err_txt for k in ("permission", "not permitted", "eacces", "access denied", "must be root")):
+            if not allow_sudo and self._sudo_denied:
+                return result
             try:
                 sudo_res = subprocess.run(
                     ["sudo", "-n"] + args,
@@ -137,10 +140,14 @@ class PowerController:
                     text=True,
                     timeout=timeout,
                 )
-                if sudo_res.returncode == 0 or result is None:
+                if sudo_res.returncode == 0:
+                    self._sudo_denied = False
+                    return sudo_res
+                self._sudo_denied = True
+                if result is None:
                     return sudo_res
             except Exception:
-                pass
+                self._sudo_denied = True
         return result
 
     def _result_error(self, result):
@@ -224,7 +231,9 @@ class PowerController:
             data["fan_gpu_rpm"] = _read_int(asus / "fan2_input")
 
         try:
-            for card in sorted(Path("/sys/class/drm").glob("card[0-9]")):
+            for card in sorted(Path("/sys/class/drm").glob("card*")):
+                if not re.fullmatch(r"card\d+", card.name):
+                    continue
                 dev = card / "device"
                 used = _read_int(dev / "mem_info_gtt_used")
                 total = _read_int(dev / "mem_info_gtt_total")
@@ -315,8 +324,9 @@ class PowerController:
         return self._auto_stop_llm
 
     def set_auto_stop_llm(self, enabled):
-        self._auto_stop_llm = bool(enabled)
-        self._save_auto_config()
+        with self._lock:
+            self._auto_stop_llm = bool(enabled)
+            self._save_auto_config()
         state = "enabled (stops Qwen4 + Muse on battery)" if enabled else "disabled"
         self.notifier.notify("Battery AI Guard", f"Auto-stop GPU LLMs {state}", "info", 2500)
 

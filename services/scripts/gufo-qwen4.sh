@@ -22,7 +22,16 @@ RAM_RESERVE_BYTES="${RAM_RESERVE_BYTES:-17179869184}"
 DISK_CACHE_BYTES="${DISK_CACHE_BYTES:-68719476736}"
 MODELS_DIR="${MODELS_DIR:-$HOME/models/gufo-models}"
 MODEL_SUBDIR="${MODEL_SUBDIR:-qwen4-35b-a3b-q4}"
-MODEL_FILE="${MODEL_FILE:-UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf}"
+MODEL_FILE="${MODEL_FILE:-}"
+if [ -z "$MODEL_FILE" ]; then
+  if [ -f "$MODELS_DIR/$MODEL_SUBDIR/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf" ]; then
+    MODEL_FILE="UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"
+  elif [ -f "$MODELS_DIR/$MODEL_SUBDIR/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf" ]; then
+    MODEL_FILE="Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"
+  else
+    MODEL_FILE="UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"
+  fi
+fi
 MMPROJ_FILE="${MMPROJ_FILE:-mmproj-BF16.gguf}"
 DFLASH_FILE="${DFLASH_FILE:-Qwen4-35B-A3B-DFlash2-Q4_K_M.gguf}"
 SERVED_MODEL="${SERVED_MODEL:-qwen4-35b-a3b}"
@@ -39,6 +48,10 @@ elif [ -n "$MMPROJ_FILE" ]; then
   echo "WARNING: Vision projector not found ($MODELS_DIR/$MODEL_SUBDIR/$MMPROJ_FILE); starting text-only." >&2
 fi
 
+if [ ! -e /dev/kfd ]; then
+  echo "ERROR: /dev/kfd not found — ROCm KFD driver is not loaded on this host." >&2
+  exit 1
+fi
 RENDER_GID=$(stat -c %g /dev/kfd)
 VIDEO_GID=$(stat -c %g /dev/dri/card0 2>/dev/null || stat -c %g /dev/dri/card1 2>/dev/null || getent group video | cut -d: -f3 || stat -c %g /dev/dri/renderD128)
 
@@ -52,14 +65,27 @@ fi
 
 SPEC_ARGS=()
 EFFECTIVE_SPEC="$SPEC"
-if [ "$SPEC" = "dflash2" ] && [ -f "$MODELS_DIR/$MODEL_SUBDIR/$DFLASH_FILE" ]; then
-  SPEC_ARGS=(--speculative dflash2 --dflash-model "/models/$MODEL_SUBDIR/$DFLASH_FILE")
-elif [ "$SPEC" = "mtp" ]; then
-  SPEC_ARGS=(--speculative mtp)
-else
-  EFFECTIVE_SPEC="off"
-  SPEC_ARGS=(--speculative off)
-fi
+case "$SPEC" in
+  dflash2)
+    if [ -f "$MODELS_DIR/$MODEL_SUBDIR/$DFLASH_FILE" ]; then
+      SPEC_ARGS=(--speculative dflash2 --dflash-model "/models/$MODEL_SUBDIR/$DFLASH_FILE")
+    else
+      echo "WARNING: DFlash2 drafter not found ($MODELS_DIR/$MODEL_SUBDIR/$DFLASH_FILE); falling back to SPEC=off." >&2
+      EFFECTIVE_SPEC="off"
+      SPEC_ARGS=(--speculative off)
+    fi
+    ;;
+  mtp)
+    SPEC_ARGS=(--speculative mtp)
+    ;;
+  off)
+    SPEC_ARGS=(--speculative off)
+    ;;
+  *)
+    echo "ERROR: Invalid SPEC='$SPEC' (expected: dflash2, mtp, or off)." >&2
+    exit 1
+    ;;
+esac
 
 if docker inspect "$CONTAINER" >/dev/null 2>&1; then
   docker stop -t 60 "$CONTAINER" >/dev/null 2>&1 || true

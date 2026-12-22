@@ -42,7 +42,7 @@ flowchart LR
 |---|---:|---|
 | **Muse Glimmer 1.5 (`:8081`) 原生 Meta INT4** | **`5.39 s` 冷启 · `23.85 GiB`** | 4 分片并行交错直读 Meta `fractional_q4` + 二进制 Tokenizer 缓存（冷启较 `8.66 s` 再降 **`-37.8%`**，比 Gufo 省 `3.14 GiB`，100% 兼容 GGUF） |
 | **Muse Glimmer 1.5 (`:8081`) 单流解码** | **`56.2–88.8 tok/s`** | **15 节点分支树 DFlash-2** + 降序概率 CDF 耦合 + 动态 164K Tile 短名单 + Prompt Lookup（`code_greedy` `43.0 → 56.2 tok/s` **`+30.6%`**，`code_edit` `192.7 tok/s`，`test_mg_dflash_gpu` `72.0` INT4 / `88.8 tok/s` GGUF，全路 SHA-256 / 0-ULP 逐 bit 一致） |
-| **Muse Glimmer 1.5 (`:8081`) 四路并发** | **`148.0–168.8 tok/s`** | `osmos-serve` `S=4` 批处理（原生 Meta INT4 `148.0` vs GGUF `140.8`，0-ULP 贪心一致） |
+| **Muse Glimmer 1.5 (`:8081`) 四路并发** | **`140.8–148.0 tok/s`** | `osmos-serve` `S=4` 批处理（原生 Meta INT4 `148.0` vs GGUF `140.8`，0-ULP 贪心一致） |
 | **Muse Glimmer 1.5 (`:8081`) 冷预填充** | **`598–614 tok/s`** | `OSMOS_MG_FAST_PREFILL=1`（`11.1K` 冷预填充 `598.4 tok/s`，`2.3K–3.8K` `603–614 tok/s`，`fq4.o` 全核 0 溢出） |
 | **Muse Global `Q4_1` / `Q8_0` 注意力 (`@64K`)** | **`2.91×` 解码 / `+30.8%` 预填充** | `v_pk_fma_f16` `Q4_1` + 显式隔离 `mg16` `Q8_0` + 3 级 `32K→4K` 1M 分块（1M 基础总占 `18.29 GiB`，省 `1.98 GiB`） |
 | **Muse ViT-G/14 视觉编码 (`448×448`)** | **`803 ms` 加载 · `275 ms` 编码** | 多核并行 `Q4_1`/`Q8_0` 重排 + 全链融合视觉管线（编码 `-20.4%`，0-ULP 一致，0 字节泄漏） |
@@ -77,7 +77,7 @@ flowchart LR
 完整部署三模型异构栈前，请先按各自协议安装以下上游运行时与模型权重：
 
 - **`libosmos v0.33.0`**（Muse Glimmer 1.5 推理引擎）：https://github.com/mrsirg97-rgb/libosmos — 解压到 `$OPS_DIR/libosmos/osmos-0.33.0`，打上本仓库补丁并用 ROCm 编译（详见 [docs/LIBOSMOS-GFX1151-NOTES.md](docs/LIBOSMOS-GFX1151-NOTES.md)）。
-- **`gufo` Docker 运行时**（Qwen4-35B-A3B 快车道）：https://github.com/gufo-org（`ghcr.io/gufo-org/toolboxes/gufo-runtime:latest`），并将当前用户加入组：`sudo usermod -aG docker,render,video $USER`。
+- **`gufo` Docker 运行时**（Qwen4-35B-A3B 快车道）：[https://github.com/gufo-org](https://github.com/gufo-org)（`ghcr.io/gufo-org/toolboxes/gufo-runtime:latest`），并将当前用户加入组：`sudo usermod -aG docker,render,video $USER`。
 - **FastFlowLM (`flm`)**（XDNA2 NPU 决策服务）：https://github.com/FastFlowLM/FastFlowLM — 安装后执行 `flm pull d1-omni:2b`（国内可选环境变量 `FLM_USE_MODELSCOPE=1` 或 `--modelscope 1`）。
 - **`z13ctl`**（可选，用于华硕 TDP/降压/RGB/`pwrcfg`）：https://github.com/dahui/z13ctl — 运行 `sudo z13ctl setup` 完成免 root 权限配置。
 - **模型权重**：自行下载 Qwen4-35B-A3B (`UD-Q4_K_XL` + 可选 `DFlash2` 与 `mmproj-BF16`) 至 `~/models/gufo-models/qwen4-35b-a3b-q4/`；Muse Glimmer 1.5 30B 推荐使用 **Meta 官方原版 INT4 Safetensors**（`INT4/` + `assistant/`）放置于 `~/models/muse-glimmer-1.5-int4/`（启动脚本与控制中心自动优先识别），亦 100% 兼容 GGUF 放置于 `~/models/muse-glimmer-1.5-osmos/`。
@@ -96,23 +96,25 @@ sudo apt install -y python3-httpx python3-pyqt6 python3-pyqt6.qtsvg python3-dbus
 git clone https://github.com/kaka86mm/rog-flow-z13-strix-halo-ai.git
 cd rog-flow-z13-strix-halo-ai
 
-# 2. 模块化安装（可分别用 --system / --services / --dashboard，或一次 --all）
+# 2. 模块化安装（可先加 --dry-run 预览；仅当内核已启用 resume= 或传入 --force 时才安装 5 分钟休眠配置）
 ./scripts/install.sh --all
 
-# 3. 参考 system/etc/default/grub.z13.example 合并内核启动项（32G/64G 机型请按需调小 ttm.pages_limit）后重启
+# 3. 将当前用户加入 GPU/Docker 组，并参考 system/etc/default/grub.z13.example 合并内核启动项（32G/64G 机型请按需调小 ttm.pages_limit）后重启
+sudo usermod -aG docker,render,video "$USER"
 sudo update-grub && sudo reboot
 
-# 4. 配置 Muse osmos.json（存在原生 Meta INT4 配置时自动优先使用，否则回退 GGUF）、拉取 NPU 模型、启动 Qwen4 容器并启用用户服务
+# 4. 重启后：配置 Muse osmos.json（原生 Meta INT4 模板使用相对路径，放好 INT4/ 与 assistant/ 即可零改动启动）、拉取 NPU 模型、启动 Qwen4（自动兼容 UD-Q4_K_XL/ 子目录或平铺目录）并启用用户服务
+mkdir -p ~/models/muse-glimmer-1.5-int4
 cp ~/gufo-ops/osmos-meta-int4.json.example ~/models/muse-glimmer-1.5-int4/osmos.json
-# （如使用 GGUF 包：cp ~/gufo-ops/osmos.json.example ~/models/muse-glimmer-1.5-osmos/osmos.json）
-# 按实际权重路径编辑 osmos.json
+# （如使用 GGUF 包：mkdir -p ~/models/muse-glimmer-1.5-osmos && cp ~/gufo-ops/osmos.json.example ~/models/muse-glimmer-1.5-osmos/osmos.json 并修改权重路径）
 flm pull d1-omni:2b
 ~/gufo-ops/gufo-qwen4.sh
 systemctl --user enable --now flm-decision.service osmos-muse-glimmer.service z13-router.service
 # 可选（仅 GNOME 桌面）：
 systemctl --user enable --now z13-refresh.service
 
-# 5. 运行网关与控制中心自动化测试
+# 5. 回到仓库目录运行网关与控制中心自动化测试
+cd rog-flow-z13-strix-halo-ai
 ./router/tests/test_z13_router.py
 python3 ./dashboard/tests/test_dashboard_modules.py
 

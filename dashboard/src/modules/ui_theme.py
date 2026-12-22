@@ -229,7 +229,7 @@ def ensure_chevron_assets():
         pass
 
 
-def detect_system_theme():
+def detect_system_theme(allow_qt=True):
     """Detect active GNOME / XDG / Qt system appearance: returns 'dark' or 'light'."""
     # 1. GNOME gsettings color-scheme (authoritative on Ubuntu GNOME)
     try:
@@ -261,17 +261,18 @@ def detect_system_theme():
     except Exception:
         pass
 
-    # 2. Fallback to Qt6 QStyleHints.colorScheme()
-    try:
-        app = QApplication.instance()
-        if app is not None:
-            cs = app.styleHints().colorScheme()
-            if cs == Qt.ColorScheme.Dark:
-                return "dark"
-            if cs == Qt.ColorScheme.Light:
-                return "light"
-    except Exception:
-        pass
+    # 2. Fallback to Qt6 QStyleHints.colorScheme() (main GUI thread only)
+    if allow_qt:
+        try:
+            app = QApplication.instance()
+            if app is not None:
+                cs = app.styleHints().colorScheme()
+                if cs == Qt.ColorScheme.Dark:
+                    return "dark"
+                if cs == Qt.ColorScheme.Light:
+                    return "light"
+        except Exception:
+            pass
 
     return "dark"
 
@@ -319,8 +320,8 @@ class SystemThemeWatcher(QObject):
                 except Exception:
                     pass
 
-    def refresh(self):
-        new_mode = detect_system_theme()
+    def refresh(self, from_worker=False):
+        new_mode = detect_system_theme(allow_qt=not from_worker)
         with self._mode_lock:
             changed = new_mode != self._mode
             if changed:
@@ -345,7 +346,7 @@ class SystemThemeWatcher(QObject):
                 if self._stop:
                     break
                 if "color-scheme" in line or "gtk-theme" in line:
-                    self.refresh()
+                    self.refresh(from_worker=True)
         except Exception:
             pass
         finally:
@@ -1068,7 +1069,7 @@ QComboBox::drop-down {{
     border: none;
 }}
 QComboBox::down-arrow {{
-    image: url({chevron_path});
+    image: url("{Path(chevron_path).as_posix()}");
     width: 12px;
     height: 12px;
 }}

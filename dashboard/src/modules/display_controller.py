@@ -67,7 +67,12 @@ class DisplayController:
             self._serial = serial
             if hasattr(props, "unpack"):
                 props = props.unpack()
-            self._layout_mode = int(props["layout-mode"]) if isinstance(props, dict) and "layout-mode" in props else None
+            self._layout_mode = None
+            if isinstance(props, dict) and "layout-mode" in props:
+                try:
+                    self._layout_mode = int(props["layout-mode"])
+                except (TypeError, ValueError):
+                    self._layout_mode = None
 
             panel = None
             modes = []
@@ -81,9 +86,15 @@ class DisplayController:
                 opts = {}
                 if isinstance(mp, dict):
                     if "color-mode" in mp:
-                        opts["color-mode"] = GLib.Variant("u", int(mp["color-mode"]))
+                        try:
+                            opts["color-mode"] = GLib.Variant("u", int(mp["color-mode"]))
+                        except (TypeError, ValueError):
+                            pass
                     if "rgb-range" in mp:
-                        opts["rgb-range"] = GLib.Variant("u", int(mp["rgb-range"]))
+                        try:
+                            opts["rgb-range"] = GLib.Variant("u", int(mp["rgb-range"]))
+                        except (TypeError, ValueError):
+                            pass
                 props_by_conn[connector] = opts
                 for m in monitor_modes:
                     mode_id, w, h, rate, _pref_scale, _scales, flags = m

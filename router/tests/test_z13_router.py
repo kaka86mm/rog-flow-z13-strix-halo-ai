@@ -927,6 +927,25 @@ def test_integration():
         assert "ttft_ms" in rec and "sid" in rec
         MockState.jev_destructive = 0.05
 
+        # 34b. Cross-origin POST /v1/chat/completions rejected on loopback (blocks browser no-cors CSRF GPU DoS)
+        r_csrf = cli.post(
+            f"{base}/v1/chat/completions",
+            headers={"Origin": "https://evil.example"},
+            json={"model": "auto", "messages": [{"role": "user", "content": "hi"}]},
+        )
+        assert r_csrf.status_code == 403, f"expected 403 on cross-origin loopback POST, got {r_csrf.status_code}"
+
+        # 34c. Remote non-loopback peer forging Host: 127.0.0.1 is rejected on admin paths without Z13_ADMIN_TOKEN
+        dummy = mod.RouterHandler.__new__(mod.RouterHandler)
+        dummy.client_address = ("198.51.100.2", 54321)
+        dummy.request_version = "HTTP/1.1"
+        dummy.headers = {"Host": f"127.0.0.1:{p_rtr}"}
+        ok_adm, code_adm, _ = dummy._host_allowed(admin=True)
+        assert not ok_adm and code_adm == 403, f"forged Host bypassed remote admin check: {(ok_adm, code_adm)}"
+        dummy.headers = {}
+        ok_empty, code_empty, _ = dummy._host_allowed(admin=False)
+        assert not ok_empty and code_empty == 400, f"missing HTTP/1.1 Host not rejected: {(ok_empty, code_empty)}"
+
         print("PASS test_integration (all 34 core suites)")
     finally:
         cli.close()
@@ -975,7 +994,7 @@ def test_custom_models_env_autoload_and_lan_hosts():
             'Z13_PORT="8082" # inline comment after quoted value\n'
             "Z13_QWEN4_MODEL=custom-fast-qwen\n"
             "Z13_MUSE_MODEL=custom-deep-muse\n"
-            "Z13_BLOCK_DESTRUCTIVE=1\n"
+            "export Z13_BLOCK_DESTRUCTIVE=1\n"
             "Z13_ALLOWED_HOSTS=z13.lan\n"
         )
         env_path = tf.name
@@ -1019,9 +1038,10 @@ def test_custom_models_env_autoload_and_lan_hosts():
         r_m = cli.post(
             f"{base}/v1/chat/completions",
             headers={"X-Z13-Guard": "allow"},
-            json={"model": "CUSTOM-DEEP-MUSE", "messages": [{"role": "user", "content": "hi"}]},
+            json={"model": "CUSTOM-DEEP-MUSE", "reasoning_effort": "xhigh", "messages": [{"role": "user", "content": "hi"}]},
         )
         assert r_m.status_code == 200 and r_m.headers.get("x-z13-target") == "muse" and r_m.headers.get("x-z13-reason") == "explicit", r_m.headers
+        assert r_m.headers.get("x-z13-effort") == "xhigh", f"mixed-case explicit model dropped reasoning_effort: {r_m.headers}"
 
         # 37. Z13_HOST=0.0.0.0 allows LAN IP Host on API endpoints while keeping /admin/* restricted unless in Z13_ALLOWED_HOSTS
         r_lan_api = cli.get(f"{base}/v1/models", headers={"Host": f"192.0.2.55:{p_rtr}"})
@@ -1031,11 +1051,12 @@ def test_custom_models_env_autoload_and_lan_hosts():
         r_lan_adm_ok = cli.get(f"{base}/stats", headers={"Host": f"z13.lan:{p_rtr}"})
         assert r_lan_adm_ok.status_code == 200, f"expected 200 for Z13_ALLOWED_HOSTS admin host, got {r_lan_adm_ok.status_code}"
 
-        # 38. /admin/config persist preserves original Z13_PORT in .env instead of clobbering with ephemeral override
+        # 38. /admin/config persist updates `export KEY=VAL` in-place (no duplicate keys) and preserves original Z13_PORT
         r_upd = cli.post(f"{base}/admin/config", json={"block_destructive": False})
         assert r_upd.status_code == 200
         env_after = open(env_path, encoding="utf-8").read()
         assert 'Z13_PORT="8082"' in env_after and "Z13_BLOCK_DESTRUCTIVE=0" in env_after, env_after
+        assert env_after.count("Z13_BLOCK_DESTRUCTIVE=") == 1, f"duplicate Z13_BLOCK_DESTRUCTIVE in .env:\n{env_after}"
 
         print("PASS test_custom_models_env_autoload_and_lan_hosts (suites 35-38)")
     finally:
@@ -1053,8 +1074,11 @@ def test_custom_models_env_autoload_and_lan_hosts():
 
 
 if __name__ == "__main__":
-    test_gpu_gate()
-    test_session_tracker_and_prefix_hash()
-    test_integration()
-    test_custom_models_env_autoload_and_lan_hosts()
-    print("ALL Z13-ROUTER TESTS PASSED")
+    try:
+        test_gpu_gate()
+        test_session_tracker_and_prefix_hash()
+        test_integration()
+        test_custom_models_env_autoload_and_lan_hosts()
+        print("ALL Z13-ROUTER TESTS PASSED")
+    finally:
+        mod.STATE.shutdown()

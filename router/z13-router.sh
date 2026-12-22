@@ -3,16 +3,24 @@
 set -euo pipefail
 
 SCRIPT_DIR=$(cd -- "$(dirname -- "$(readlink -f -- "$0")")" && pwd)
+XDG_CFG="${XDG_CONFIG_HOME:-$HOME/.config}/z13-router/router.env"
 if [ -n "${Z13_ENV_FILE:-}" ]; then
   ENV_FILE="$Z13_ENV_FILE"
 elif [ -f "$SCRIPT_DIR/z13-router.env" ]; then
   ENV_FILE="$SCRIPT_DIR/z13-router.env"
+elif [ -f "$XDG_CFG" ]; then
+  ENV_FILE="$XDG_CFG"
 else
   ENV_FILE="$HOME/gufo-ops/z13-router.env"
 fi
 
 if [ -f "$ENV_FILE" ]; then
-  # Parse KEY=VAL safely without executing shell syntax, preserving caller environment overrides
+  # Parse KEY=VAL safely without executing shell syntax; caller env overrides file, later file lines override earlier ones.
+  declare -A _CALLER_SET=()
+  while IFS='=' read -r _ek _ev; do
+    [[ "$_ek" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || continue
+    [ -n "${!_ek:-}" ] && _CALLER_SET["$_ek"]=1
+  done < <(env)
   while IFS= read -r raw_line || [ -n "$raw_line" ]; do
     line="${raw_line#"${raw_line%%[![:space:]]*}"}"
     [ -z "$line" ] && continue
@@ -42,12 +50,13 @@ if [ -f "$ENV_FILE" ]; then
           v="${v%%[[:space:]]#*}"
           v="${v%"${v##*[![:space:]]}"}"
         fi
-        if [ -z "${!k:-}" ]; then
+        if [ -z "${_CALLER_SET[$k]:-}" ]; then
           export "$k=$v"
         fi
         ;;
     esac
   done < "$ENV_FILE"
+  unset _CALLER_SET _ek _ev
 fi
 
 export Z13_ENV_FILE="$ENV_FILE"
@@ -67,4 +76,5 @@ export Z13_MUSE_CONF_THRESHOLD="${Z13_MUSE_CONF_THRESHOLD:-0.50}"
 export Z13_ROUTE_NSFW_TO_MUSE="${Z13_ROUTE_NSFW_TO_MUSE:-0}"
 export Z13_NSFW_THRESHOLD="${Z13_NSFW_THRESHOLD:-0.65}"
 
-exec python3 -u "$SCRIPT_DIR/z13-router.py"
+PYTHON_BIN="${PYTHON_BIN:-python3}"
+exec "$PYTHON_BIN" -u "$SCRIPT_DIR/z13-router.py"

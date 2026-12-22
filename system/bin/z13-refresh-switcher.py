@@ -4,6 +4,7 @@
 Uses method=1 (temporary/silent apply) so GNOME 50 never pops up a confirmation dialog,
 preserves the panel's current resolution, and stays idle when already at the target rate.
 """
+import os
 import sys
 
 import gi
@@ -14,12 +15,37 @@ from gi.repository import Gio, GLib
 
 DC = "org.gnome.Mutter.DisplayConfig"
 DC_PATH = "/org/gnome/Mutter/DisplayConfig"
-HZ_AC, HZ_BATT = 180.0, 60.0
+
+
+def _float_env(name, default):
+    try:
+        v = float(os.environ.get(name, str(default)))
+        return v if v > 0 else default
+    except (TypeError, ValueError):
+        return default
+
+
+HZ_AC = _float_env("Z13_HZ_AC", 180.0)
+HZ_BATT = _float_env("Z13_HZ_BATT", 60.0)
 METHOD_TEMPORARY = 1
 
-bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
-sysbus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+_session_bus = None
+_system_bus = None
 pending = None
+
+
+def get_session_bus():
+    global _session_bus
+    if _session_bus is None:
+        _session_bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+    return _session_bus
+
+
+def get_system_bus():
+    global _system_bus
+    if _system_bus is None:
+        _system_bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+    return _system_bus
 
 
 def log(msg):
@@ -27,7 +53,7 @@ def log(msg):
 
 
 def get_state():
-    res = bus.call_sync(DC, DC_PATH, DC, "GetCurrentState", None, None, 0, 5000, None)
+    res = get_session_bus().call_sync(DC, DC_PATH, DC, "GetCurrentState", None, None, 0, 5000, None)
     u = res.unpack()
     return u[0], u[1], u[2], u[3]
 
@@ -38,9 +64,15 @@ def _monitor_options(m_props):
     opts = {}
     if isinstance(m_props, dict):
         if "color-mode" in m_props:
-            opts["color-mode"] = GLib.Variant("u", int(m_props["color-mode"]))
+            try:
+                opts["color-mode"] = GLib.Variant("u", int(m_props["color-mode"]))
+            except (TypeError, ValueError):
+                pass
         if "rgb-range" in m_props:
-            opts["rgb-range"] = GLib.Variant("u", int(m_props["rgb-range"]))
+            try:
+                opts["rgb-range"] = GLib.Variant("u", int(m_props["rgb-range"]))
+            except (TypeError, ValueError):
+                pass
     return opts
 
 
@@ -75,7 +107,7 @@ def set_refresh(target_hz):
 
     if not conn or cur_w is None:
         log("no active eDP panel found")
-        return
+        return False
 
     # Keep current resolution first; prefer VRR mode when available.
     cands = [m for m in modes if m[1] == cur_w and m[2] == cur_h and abs(m[3] - target_hz) < 1.0]
@@ -83,7 +115,7 @@ def set_refresh(target_hz):
         cands = [m for m in modes if m[1] == 2560 and m[2] == 1600 and abs(m[3] - target_hz) < 1.0]
     if not cands:
         log(f"no {target_hz:.0f}Hz mode at {cur_w}x{cur_h}")
-        return
+        return False
     target = next((m for m in cands if m[4]), cands[0])
     mid = target[0]
 
@@ -122,10 +154,13 @@ def set_refresh(target_hz):
     if hasattr(props, "unpack"):
         props = props.unpack()
     if isinstance(props, dict) and "layout-mode" in props:
-        apply_props["layout-mode"] = GLib.Variant("u", int(props["layout-mode"]))
+        try:
+            apply_props["layout-mode"] = GLib.Variant("u", int(props["layout-mode"]))
+        except (TypeError, ValueError):
+            pass
     args = GLib.Variant("(uua(iiduba(ssa{sv}))a{sv})", (serial, METHOD_TEMPORARY, new_logical, apply_props))
     try:
-        bus.call_sync(DC, DC_PATH, DC, "ApplyMonitorsConfig", args, None, 0, 5000, None)
+        get_session_bus().call_sync(DC, DC_PATH, DC, "ApplyMonitorsConfig", args, None, 0, 5000, None)
         log(f"set {conn} -> {mid} (was {cur_hz:.1f}Hz)")
         return True
     except Exception as e:
@@ -134,7 +169,7 @@ def set_refresh(target_hz):
 
 
 def on_battery():
-    res = sysbus.call_sync(
+    res = get_system_bus().call_sync(
         "org.freedesktop.UPower", "/org/freedesktop/UPower", "org.freedesktop.DBus.Properties",
         "Get", GLib.Variant("(ss)", ("org.freedesktop.UPower", "OnBattery")), None, 0, 5000, None,
     )
@@ -170,7 +205,7 @@ def _fire():
 
 
 def main():
-    sysbus.signal_subscribe(
+    get_system_bus().signal_subscribe(
         "org.freedesktop.UPower", "org.freedesktop.DBus.Properties", "PropertiesChanged",
         "/org/freedesktop/UPower", None, Gio.DBusSignalFlags.NONE, on_upower_changed,
     )
@@ -186,7 +221,19 @@ def main():
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 3 and sys.argv[1] == "--hz":
-        set_refresh(float(sys.argv[2]))
+    if len(sys.argv) == 2 and sys.argv[1] in ("-h", "--help"):
+        print("Usage: z13-refresh-switcher.py [--hz RATE]")
+        print(f"Daemon mode switches eDP panel between Z13_HZ_AC={HZ_AC:g}Hz (AC) and Z13_HZ_BATT={HZ_BATT:g}Hz (battery).")
+        sys.exit(0)
+    elif len(sys.argv) == 3 and sys.argv[1] == "--hz":
+        try:
+            rate = float(sys.argv[2])
+        except ValueError:
+            log(f"invalid refresh rate: {sys.argv[2]}")
+            sys.exit(2)
+        sys.exit(0 if set_refresh(rate) else 1)
+    elif len(sys.argv) > 1:
+        log(f"unknown arguments: {' '.join(sys.argv[1:])} (try --help)")
+        sys.exit(2)
     else:
         main()

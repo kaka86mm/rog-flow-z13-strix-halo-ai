@@ -6,6 +6,7 @@ set -euo pipefail
 
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 OSMOS_DIR="${OSMOS_DIR:-$SCRIPT_DIR/libosmos/osmos-0.33.0}"
+OSMOS_DIR="${OSMOS_DIR/#\~/$HOME}"
 # Auto-prefer native Meta INT4 safetensors pack when present; falls back to GGUF pack (override via CONFIG= in osmos-muse.env).
 if [ -z "${CONFIG:-}" ]; then
   if [ -f "$HOME/models/muse-glimmer-1.5-int4/osmos.json" ]; then
@@ -14,9 +15,21 @@ if [ -z "${CONFIG:-}" ]; then
     CONFIG="$HOME/models/muse-glimmer-1.5-osmos/osmos.json"
   fi
 fi
+CONFIG="${CONFIG/#\~/$HOME}"
 HOST="${HOST:-127.0.0.1}"
 PORT="${PORT:-8081}"
 CTX="${CTX:-1m}"
+
+if [ ! -x "$OSMOS_DIR/bin/osmos-api" ] || [ ! -x "$OSMOS_DIR/bin/osmos-serve" ]; then
+  echo "ERROR: libosmos binaries not found under $OSMOS_DIR/bin/ (expected osmos-api and osmos-serve)." >&2
+  echo "       Build libosmos v0.33.0 with patches/libosmos-0.33.0-gfx1151-muse-glimmer.patch (see docs/LIBOSMOS-GFX1151-NOTES.md)." >&2
+  exit 1
+fi
+if [ ! -f "$CONFIG" ]; then
+  echo "ERROR: Muse config not found: $CONFIG" >&2
+  echo "       Copy osmos-meta-int4.json.example (or osmos.json.example) to $CONFIG or set CONFIG= in osmos-muse.env." >&2
+  exit 1
+fi
 
 export GPU_MAX_HW_QUEUES="${GPU_MAX_HW_QUEUES:-1}"
 export OSMOS_MG_FAST_PREFILL="${OSMOS_MG_FAST_PREFILL:-1}"

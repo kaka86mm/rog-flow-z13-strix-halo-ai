@@ -15,8 +15,17 @@ DASHBOARD_SRC = Path(__file__).resolve().parent.parent / "src"
 sys.path.insert(0, str(DASHBOARD_SRC))
 
 from modules.config import ConfigManager
-from modules.llm_controller import LLMController
-from modules.ops_controller import ClashController, JevController, MuseController, NodeBabyLinkController, OpsManager
+from modules.llm_controller import LLMController, _safe_port_env as _llm_safe_port_env
+from modules.ops_controller import (
+    ClashController,
+    JevController,
+    MuseController,
+    NodeBabyLinkController,
+    OpsManager,
+    RouterController,
+    _default_muse_slots_dir,
+    _safe_port_env,
+)
 from modules.power_controller import PowerController
 
 
@@ -149,6 +158,53 @@ class TestMuseSlotsDirResolution(unittest.TestCase):
                 mc.ENV_FILE = ef
                 self.assertEqual(mc._slots_dir(), custom_slots)
                 self.assertGreater(mc._disk_slots_gib(), 0.0)
+
+    def test_reads_object_shaped_slots_dir_and_export_env(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            cfg_dir = root / "models" / "muse-glimmer-1.5-int4"
+            cfg_dir.mkdir(parents=True)
+            cfg = cfg_dir / "osmos.json"
+            cfg.write_text('{"slots": {"cap": 16, "dir": "kv-slots"}}\n', encoding="utf-8")
+            # Without osmos-muse.env, should still inspect default osmos.json
+            with mock.patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("Z13_MUSE_SLOTS_DIR", None)
+                missing_env = root / "missing.env"
+                self.assertEqual(_default_muse_slots_dir(missing_env, home=root), cfg_dir / "kv-slots")
+            # With export prefix + dynamic PORT in osmos-muse.env
+            ef = root / "osmos-muse.env"
+            ef.write_text(f'export CONFIG="{cfg}" # comment\nexport PORT=8181\n', encoding="utf-8")
+            with mock.patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("Z13_MUSE_SLOTS_DIR", None)
+                mc = MuseController(DummyNotifier())
+                mc.ENV_FILE = ef
+                self.assertEqual(mc._slots_dir(), cfg_dir / "kv-slots")
+                self.assertEqual(mc._port(), 8181)
+
+    def test_safe_port_env_handles_empty_and_invalid(self):
+        with mock.patch.dict(os.environ, {"Z13_TEST_PORT": "", "Z13_BAD_PORT": "abc", "Z13_OK_PORT": "9090"}):
+            self.assertEqual(_safe_port_env("Z13_TEST_PORT", 8082), 8082)
+            self.assertEqual(_safe_port_env("Z13_BAD_PORT", 8081), 8081)
+            self.assertEqual(_safe_port_env("Z13_OK_PORT", 8081), 9090)
+            self.assertEqual(_llm_safe_port_env("Z13_TEST_PORT", 8080), 8080)
+
+    def test_jev_standalone_serving_when_port_open(self):
+        jev = JevController(DummyNotifier())
+        with mock.patch.object(jev, "is_installed", return_value=True), \
+             mock.patch.object(jev, "is_active", return_value=False), \
+             mock.patch("modules.ops_controller._tcp_open", return_value=True), \
+             mock.patch.object(jev, "_get_npu_summary", return_value={"ok": True, "fw": "1.0", "cols": "8 cols", "platform": "xdna2"}), \
+             mock.patch.object(jev, "list_installed_models", return_value=["d1-omni:2b"]):
+            st = jev.get_status()
+            self.assertEqual(st["state"], "serving")
+
+    def test_router_dynamic_port_from_env(self):
+        with tempfile.TemporaryDirectory() as td:
+            ef = Path(td) / "z13-router.env"
+            ef.write_text("export Z13_PORT=8282 # custom port\n", encoding="utf-8")
+            rc = RouterController(DummyNotifier())
+            rc.ENV_FILE = ef
+            self.assertEqual(rc._port(), 8282)
 
 
 if __name__ == "__main__":

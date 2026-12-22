@@ -10,7 +10,7 @@ Type=oneshot
 RemainAfterExit=yes
 ExecStart=/usr/local/sbin/llm-sleep-guard pre
 ExecStop=/usr/local/sbin/llm-sleep-guard post
-TimeoutStartSec=210
+TimeoutStartSec=300
 TimeoutStopSec=30
 
 [Install]

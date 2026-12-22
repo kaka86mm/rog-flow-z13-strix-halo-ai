@@ -22,10 +22,50 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+def _safe_port_env(key, default, fallback_key=None):
+    raw = os.environ.get(key)
+    if (raw is None or not str(raw).strip()) and fallback_key:
+        raw = os.environ.get(fallback_key)
+    try:
+        p = int(str(raw).strip())
+        return p if 1 <= p <= 65535 else default
+    except (TypeError, ValueError):
+        return default
+
+
+def _parse_env_file(path: Path):
+    vals = {}
+    try:
+        if not path.is_file():
+            return vals
+        for raw in path.read_text(encoding="utf-8", errors="ignore").splitlines():
+            line = raw.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            if line.startswith("export "):
+                line = line[7:].strip()
+                if "=" not in line:
+                    continue
+            k, v = line.split("=", 1)
+            k = k.strip()
+            v = v.strip()
+            if len(v) >= 2 and v[0] in ('"', "'"):
+                end = v.find(v[0], 1)
+                v = v[1:end] if end != -1 else v[1:]
+            else:
+                v = re.split(r"\s+#", v, maxsplit=1)[0].strip()
+            if k and v:
+                vals[k] = v
+    except Exception:
+        pass
+    return vals
+
+
 _OPS_DIR = Path(os.environ.get("Z13_OPS_DIR", os.environ.get("OPS_DIR", str(Path.home() / "gufo-ops"))))
-_ROUTER_PORT = int(os.environ.get("Z13_ROUTER_PORT", os.environ.get("Z13_PORT", "8082")))
-_MUSE_PORT = int(os.environ.get("Z13_MUSE_PORT", "8081"))
-_LLM_PORT = int(os.environ.get("Z13_LLM_PORT", "8080"))
+_ROUTER_PORT = _safe_port_env("Z13_ROUTER_PORT", 8082, fallback_key="Z13_PORT")
+_MUSE_PORT = _safe_port_env("Z13_MUSE_PORT", 8081)
+_LLM_PORT = _safe_port_env("Z13_LLM_PORT", 8080)
+_JEV_PORT = _safe_port_env("Z13_JEV_PORT", 52625)
 _LLM_CONTAINER = os.environ.get("Z13_LLM_CONTAINER", "gufo-flashnext")
 
 
@@ -654,7 +694,7 @@ class JevController:
     SERVICE = "flm-decision.service"
     ENV_FILE = Path(os.environ.get("Z13_FLM_ENV_FILE", str(_OPS_DIR / "flm-decision.env")))
     MODELS_DIR = Path.home() / ".config/flm/models"
-    DEFAULT_PORT = int(os.environ.get("Z13_JEV_PORT", "52625"))
+    DEFAULT_PORT = _JEV_PORT
     POWER_MODES = ("powersaver", "balanced", "performance", "turbo")
     # Curated XDNA2 NPU2 System-One decision models: (tag, desc_en, desc_zh)
     DECISION_CATALOG = [
@@ -694,24 +734,7 @@ class JevController:
             "PORT": str(self.DEFAULT_PORT),
             "PMODE": "performance",
         }
-        try:
-            if self.ENV_FILE.exists():
-                for line in self.ENV_FILE.read_text(encoding="utf-8", errors="ignore").splitlines():
-                    line = line.strip()
-                    if not line or line.startswith("#") or "=" not in line:
-                        continue
-                    k, v = line.split("=", 1)
-                    k = k.strip()
-                    v = v.strip()
-                    if len(v) >= 2 and v[0] in ('"', "'"):
-                        end = v.find(v[0], 1)
-                        v = v[1:end] if end != -1 else v[1:]
-                    else:
-                        v = re.split(r"\s+#", v, maxsplit=1)[0].strip()
-                    if v:
-                        cfg[k] = v
-        except Exception:
-            pass
+        cfg.update(_parse_env_file(self.ENV_FILE))
         return cfg
 
     def write_env(self, updates):
@@ -725,10 +748,13 @@ class JevController:
             for raw_line in self.ENV_FILE.read_text(encoding="utf-8", errors="ignore").splitlines():
                 stripped = raw_line.strip()
                 if stripped and not stripped.startswith("#") and "=" in stripped:
-                    k = stripped.split("=", 1)[0].strip()
+                    prefix = "export " if stripped.startswith("export ") else ""
+                    body = stripped[7:].strip() if prefix else stripped
+                    k = body.split("=", 1)[0].strip()
                     if k in cfg:
-                        out_lines.append(f"{k}={cfg[k]}")
-                        seen.add(k)
+                        if k not in seen:
+                            out_lines.append(f"{prefix}{k}={cfg[k]}")
+                            seen.add(k)
                         continue
                 out_lines.append(raw_line)
         else:
@@ -740,7 +766,9 @@ class JevController:
         for k, v in cfg.items():
             if k not in seen:
                 out_lines.append(f"{k}={v}")
-        self.ENV_FILE.write_text("\n".join(out_lines) + "\n", encoding="utf-8")
+        tmp = self.ENV_FILE.with_name(f".{self.ENV_FILE.name}.tmp.{os.getpid()}")
+        tmp.write_text("\n".join(out_lines) + "\n", encoding="utf-8")
+        os.replace(tmp, self.ENV_FILE)
         return cfg
 
     def is_active(self):
@@ -827,12 +855,12 @@ class JevController:
         pmode = cfg.get("PMODE", "performance")
         unit_ok = self.is_installed()
         active = self.is_active() if unit_ok else False
-        port_open = _tcp_open("127.0.0.1", port, timeout=1.0) if (active or not unit_ok) else False
+        port_open = _tcp_open("127.0.0.1", port, timeout=1.0) if (active or unit_ok) else False
         npu = self._get_npu_summary() if unit_ok else {"ok": False, "fw": "--", "cols": "--", "platform": "--"}
         rss = self._get_rss_mib() if active else None
         installed = self.list_installed_models() if unit_ok else []
 
-        if active and port_open:
+        if port_open:
             state = "serving"
             summary = f"{model} · :{port}"
         elif active:
@@ -1036,7 +1064,10 @@ class JevController:
         _, o1, e1 = _run(["flm", "validate"], timeout=6)
         parts.append("=== flm validate ===")
         parts.append(_strip_ansi(o1 or e1) or "(no output)")
-        _, o2, e2 = _run(["xrt-smi", "examine"], timeout=8)
+        xrt_bin = shutil.which("xrt-smi") or (
+            "/opt/xilinx/xrt/bin/xrt-smi" if os.path.exists("/opt/xilinx/xrt/bin/xrt-smi") else "xrt-smi"
+        )
+        _, o2, e2 = _run([xrt_bin, "examine"], timeout=8)
         parts.append("\n=== xrt-smi examine ===")
         parts.append(_strip_ansi(o2 or e2) or "(no output)")
         return "\n".join(parts)
@@ -1052,59 +1083,62 @@ class JevController:
 # =============================================================================
 # 4. Muse Glimmer 1.5 Controller (osmos-muse-glimmer.service, :8081)
 # =============================================================================
+def _resolve_slots_from_osmos_json(cfg_path: Path) -> Path:
+    if cfg_path.is_file():
+        try:
+            data = json.loads(cfg_path.read_text(encoding="utf-8"))
+            s_val = data.get("slots") if isinstance(data, dict) else None
+            s_dir = s_val.get("dir") if isinstance(s_val, dict) else s_val
+            if isinstance(s_dir, str) and s_dir.strip():
+                p = Path(os.path.expandvars(os.path.expanduser(s_dir.strip())))
+                return p if p.is_absolute() else (cfg_path.parent / p)
+        except Exception:
+            pass
+    return cfg_path.parent / "slots"
+
+
 def _default_muse_slots_dir(env_file: Path | None = None, home: Path | None = None) -> Path:
     env = os.environ.get("Z13_MUSE_SLOTS_DIR")
     if env:
         return Path(env)
     h = home or Path.home()
-    ef = env_file or (h / "gufo-ops/osmos-muse.env")
-    if ef.is_file():
-        cfg_val = None
-        slots_val = None
-        try:
-            for raw in ef.read_text(encoding="utf-8", errors="replace").splitlines():
-                line = raw.strip()
-                if not line or line.startswith("#") or "=" not in line:
-                    continue
-                k, v = line.split("=", 1)
-                k = k.strip()
-                v = v.strip()
-                if v and v[0] in ('"', "'"):
-                    q = v[0]
-                    end_q = v.find(q, 1)
-                    v = v[1:end_q] if end_q > 0 else v[1:]
-                elif " #" in v:
-                    v = v.split(" #", 1)[0].strip()
-                if k == "Z13_MUSE_SLOTS_DIR" and v:
-                    slots_val = v
-                elif k == "CONFIG" and v:
-                    cfg_val = v
-        except Exception:
-            pass
-        if slots_val:
-            return Path(os.path.expandvars(os.path.expanduser(slots_val)))
-        if cfg_val:
-            cfg_path = Path(os.path.expandvars(os.path.expanduser(cfg_val)))
-            if cfg_path.is_file():
-                try:
-                    data = json.loads(cfg_path.read_text(encoding="utf-8"))
-                    s_dir = data.get("slots") if isinstance(data, dict) else None
-                    if isinstance(s_dir, str) and s_dir.strip():
-                        p = Path(os.path.expandvars(os.path.expanduser(s_dir.strip())))
-                        return p if p.is_absolute() else (cfg_path.parent / p)
-                except Exception:
-                    pass
-            return cfg_path.parent / "slots"
-    if (h / "models/muse-glimmer-1.5-int4/osmos.json").is_file():
-        return h / "models/muse-glimmer-1.5-int4/slots"
+    ef = env_file or (_OPS_DIR / "osmos-muse.env")
+    parsed = _parse_env_file(ef)
+    slots_val = parsed.get("Z13_MUSE_SLOTS_DIR")
+    if slots_val:
+        return Path(os.path.expandvars(os.path.expanduser(slots_val)))
+    cfg_val = parsed.get("CONFIG")
+    if cfg_val:
+        cfg_path = Path(os.path.expandvars(os.path.expanduser(cfg_val)))
+        return _resolve_slots_from_osmos_json(cfg_path)
+    for cand in (
+        h / "models/muse-glimmer-1.5-int4/osmos.json",
+        h / "models/muse-glimmer-1.5-osmos/osmos.json",
+    ):
+        if cand.is_file():
+            return _resolve_slots_from_osmos_json(cand)
     return h / "models/muse-glimmer-1.5-osmos/slots"
 
 
 class MuseController:
     SERVICE = "osmos-muse-glimmer.service"
     PORT = _MUSE_PORT
-    ENV_FILE = Path.home() / "gufo-ops/osmos-muse.env"
+    ENV_FILE = _OPS_DIR / "osmos-muse.env"
     SLOTS_DIR = None
+
+    def _port(self) -> int:
+        if self.PORT != _MUSE_PORT:
+            return int(self.PORT)
+        parsed = _parse_env_file(self.ENV_FILE)
+        raw = parsed.get("PORT")
+        if raw:
+            try:
+                p = int(raw)
+                if 1 <= p <= 65535:
+                    return p
+            except ValueError:
+                pass
+        return int(self.PORT)
 
     def _slots_dir(self) -> Path:
         if self.SLOTS_DIR is not None:
@@ -1127,7 +1161,7 @@ class MuseController:
 
     def _http_get(self, path, timeout=2.0):
         try:
-            with self._opener.open(f"http://127.0.0.1:{self.PORT}{path}", timeout=timeout) as r:
+            with self._opener.open(f"http://127.0.0.1:{self._port()}{path}", timeout=timeout) as r:
                 if r.status == 200:
                     return r.read().decode("utf-8", errors="replace")
         except Exception:
@@ -1205,11 +1239,12 @@ class MuseController:
             return 0.0
 
     def get_status(self):
+        port = self._port()
         unit_ok = self.is_installed()
         active = self.is_active() if unit_ok else False
         health_ok = False
         metrics = {}
-        if active or _tcp_open("127.0.0.1", self.PORT, timeout=0.6):
+        if active or _tcp_open("127.0.0.1", port, timeout=0.6):
             raw_m = self._http_get("/metrics", timeout=2.0)
             if raw_m:
                 metrics = self._parse_metrics(raw_m)
@@ -1240,7 +1275,7 @@ class MuseController:
             "active": active,
             "state": state,
             "model": "glimmer_1_5",
-            "port": self.PORT,
+            "port": port,
             "version": metrics.get("version", "0.33.0"),
             "context_length": metrics.get("context_length", 1048576),
             "running": metrics.get("running", 0),
@@ -1278,8 +1313,9 @@ class MuseController:
         return out or err or "(no logs)"
 
     def run_quick_bench(self):
+        port = self._port()
         use_router = _tcp_open("127.0.0.1", _ROUTER_PORT, timeout=0.4)
-        target_port = _ROUTER_PORT if use_router else self.PORT
+        target_port = _ROUTER_PORT if use_router else port
         payload = json.dumps({
             "model": os.environ.get("Z13_MUSE_MODEL", "glimmer_1_5"),
             "max_tokens": 192,
@@ -1299,6 +1335,9 @@ class MuseController:
         t0 = time.monotonic()
         try:
             with self._opener.open(req, timeout=60) as r:
+                routed_target = r.headers.get("X-Z13-Target")
+                if use_router and routed_target and routed_target.lower() != "muse":
+                    return False, f"Muse bench failed: router failed over request to '{routed_target}' instead of muse"
                 data = json.loads(r.read().decode("utf-8", errors="replace"))
             dt_s = time.monotonic() - t0
             u = data.get("usage") or {}
@@ -1310,7 +1349,7 @@ class MuseController:
             msg = (m_obj.get("content") or m_obj.get("reasoning_content") or "").strip()
             tps = (cp / dt_s) if dt_s > 0 and cp else 0.0
             lines = [
-                f"✓ Muse Glimmer 1.5 (:8081) · effort=low · {dt_s * 1000:.0f} ms",
+                f"✓ Muse Glimmer 1.5 (:{port}) · effort=low · {dt_s * 1000:.0f} ms",
                 f"  • Prompt={pt} tok (cached={ct}) · Output={cp} tok (reasoning={rt}) · Eff={tps:.1f} tok/s",
                 f"  • Reply: {msg[:120]}",
             ]
@@ -1325,6 +1364,21 @@ class MuseController:
 class RouterController:
     SERVICE = "z13-router.service"
     PORT = _ROUTER_PORT
+    ENV_FILE = _OPS_DIR / "z13-router.env"
+
+    def _port(self) -> int:
+        if self.PORT != _ROUTER_PORT:
+            return int(self.PORT)
+        parsed = _parse_env_file(self.ENV_FILE)
+        raw = parsed.get("Z13_PORT") or parsed.get("PORT")
+        if raw:
+            try:
+                p = int(raw)
+                if 1 <= p <= 65535:
+                    return p
+            except ValueError:
+                pass
+        return int(self.PORT)
 
     def __init__(self, notifier=None):
         self.notifier = notifier
@@ -1345,7 +1399,7 @@ class RouterController:
             data = json.dumps(payload).encode("utf-8") if payload is not None else None
             headers = {"Content-Type": "application/json"} if data is not None else {}
             req = urllib.request.Request(
-                f"http://127.0.0.1:{self.PORT}{path}",
+                f"http://127.0.0.1:{self._port()}{path}",
                 data=data,
                 headers=headers,
                 method=method,
@@ -1362,9 +1416,10 @@ class RouterController:
             return 0, {"error": str(e)}
 
     def get_status(self):
+        port = self._port()
         unit_ok = self.is_installed()
         active = self.is_active() if unit_ok else False
-        code, st = (self._http_json("/stats", timeout=2.0) if (active or _tcp_open("127.0.0.1", self.PORT, 0.5)) else (0, {}))
+        code, st = (self._http_json("/stats", timeout=2.0) if (active or _tcp_open("127.0.0.1", port, 0.5)) else (0, {}))
         if code == 200 and isinstance(st, dict) and "requests_total" in st:
             b = st.get("backends") or {}
             up_cnt = sum(1 for k in ("jev", "qwen4", "muse") if b.get(k))
@@ -1372,14 +1427,14 @@ class RouterController:
             st["installed_unit"] = unit_ok
             st["active"] = active
             st["state"] = state
-            st["port"] = self.PORT
+            st["port"] = port
             st["backends_up"] = up_cnt
             return st
         return {
             "installed_unit": unit_ok,
             "active": active,
             "state": "loading" if active else ("not_installed" if not unit_ok else "stopped"),
-            "port": self.PORT,
+            "port": port,
             "version": "--",
             "uptime_secs": 0,
             "backends": {"jev": False, "qwen4": False, "muse": False},
@@ -1443,10 +1498,11 @@ class RouterController:
         return out or err or "(no logs)"
 
     def format_recent_routes(self):
+        port = self._port()
         st = self.get_status()
         routes = st.get("recent_routes") or []
         if not routes:
-            return "(no routing records yet — send a request to http://127.0.0.1:8082/v1)"
+            return f"(no routing records yet — send a request to http://127.0.0.1:{port}/v1)"
         lines = ["TIME     | TARGET    | EFFORT | JEV(ms) | TTFT(ms) | TOTAL(ms) | CACHE         | REASON"]
         lines.append("-" * 96)
         for r in reversed(routes[-15:]):
@@ -1462,8 +1518,9 @@ class RouterController:
         return "\n".join(lines)
 
     def run_self_test(self):
-        if not _tcp_open("127.0.0.1", self.PORT, timeout=1.5):
-            return False, f"Z13 Router not listening on :{self.PORT}"
+        port = self._port()
+        if not _tcp_open("127.0.0.1", port, timeout=1.5):
+            return False, f"Z13 Router not listening on :{port}"
         probes = [
             (
                 "Fast Lane (Qwen4)",
@@ -1484,13 +1541,13 @@ class RouterController:
                 {"X-Session-Id": "cc-selftest-guard", "X-Z13-Guard": "block"},
             ),
         ]
-        lines = [f"✓ Z13 Router Self-Test (http://127.0.0.1:{self.PORT}/v1/chat/completions)"]
+        lines = [f"✓ Z13 Router Self-Test (http://127.0.0.1:{port}/v1/chat/completions)"]
         all_ok = True
         for label, exp_tgt, body, extra_h in probes:
             hdrs = {"Content-Type": "application/json"}
             hdrs.update(extra_h)
             req = urllib.request.Request(
-                f"http://127.0.0.1:{self.PORT}/v1/chat/completions",
+                f"http://127.0.0.1:{port}/v1/chat/completions",
                 data=json.dumps(body).encode("utf-8"),
                 headers=hdrs,
                 method="POST",
@@ -1615,7 +1672,7 @@ class SystemOpsController:
             ("Z13 Router", _ROUTER_PORT),
             ("Qwen4-35B-A3B (gufo)", _LLM_PORT),
             ("Muse Glimmer 1.5 (osmos)", _MUSE_PORT),
-            ("Jev NPU (flm-decision)", int(os.environ.get("Z13_JEV_PORT", "52625"))),
+            ("Jev NPU (flm-decision)", _JEV_PORT),
         ]:
             up = _tcp_open("127.0.0.1", port, timeout=1.0)
             lines.append(f"  [{'UP' if up else 'DOWN':4s}] {name:28s} :{port}")

@@ -1,11 +1,11 @@
 {
   "pack": "muse-glimmer-1.5-int4",
-  "title": "Meta Muse-Glimmer-1.5-30B-INT4 (Native Safetensors + FQ4 + Prompt Lookup + Coupled Sampled DFlash-2 + ViT-G/14, 1M context)",
+  "title": "Meta Muse-Glimmer-1.5-30B-INT4 (Native Safetensors + FQ4 + Prompt Lookup + 15-Node Tree DFlash-2 + ViT-G/14, 1M context)",
   "served_name": "glimmer_1_5",
-  "model": "/path/to/models/muse-glimmer-1.5-int4/INT4",
-  "drafter": "/path/to/models/muse-glimmer-1.5-int4/assistant",
+  "model": "INT4",
+  "drafter": "assistant",
   "vision": {
-    "mmproj": "/path/to/models/muse-glimmer-1.5-int4/INT4"
+    "mmproj": "INT4"
   },
   "parallel": 4,
   "max_context": 1048576,
@@ -14,6 +14,7 @@
   "kv_q8": false,
   "ignore_fields": ["*"],
   "slots": {
+    "dir": "slots",
     "cap": 16,
     "gb": 64,
     "ram_gb": 12,

@@ -38,6 +38,12 @@ try:
 except ImportError:
     QSvgRenderer = None
 
+try:
+    from PyQt6.QtNetwork import QLocalServer, QLocalSocket
+except ImportError:
+    QLocalServer = None
+    QLocalSocket = None
+
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 from modules.config import ConfigManager
 from modules.display_controller import DisplayController
@@ -416,9 +422,15 @@ class LLMMetricsDialog(QDialog):
         self._fetching = True
 
         def work():
-            data = self.llm.get_metrics() or {}
+            data = {}
+            try:
+                data = self.llm.get_metrics() or {}
+            except Exception:
+                data = {}
             if not self._closed:
                 _safe_emit(self._relay, "got", data)
+            else:
+                self._fetching = False
 
         Thread(target=work, daemon=True).start()
 
@@ -556,13 +568,17 @@ class DashboardWindow(QWidget):
         self._hw_refresh_relay = _DictRelay()
         self._hw_refresh_relay.got.connect(self._on_hw_action_done)
 
+        self._tray_available = QSystemTrayIcon.isSystemTrayAvailable()
         self.setWindowTitle(DASHBOARD_WINDOW_TITLE)
         self.setWindowRole(DASHBOARD_WINDOW_ROLE)
-        self.setWindowFlags(
-            Qt.WindowType.FramelessWindowHint
-            | Qt.WindowType.Tool
-            | Qt.WindowType.WindowStaysOnTopHint
-        )
+        if self._tray_available:
+            self.setWindowFlags(
+                Qt.WindowType.FramelessWindowHint
+                | Qt.WindowType.Tool
+                | Qt.WindowType.WindowStaysOnTopHint
+            )
+        else:
+            self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Window)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, False)
         self.setFixedWidth(524)
 
@@ -674,9 +690,15 @@ class DashboardWindow(QWidget):
         set_themed_icon(close_btn, "close", "muted", 14, self._theme_mode)
         close_btn.setFixedSize(26, 26)
         close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        close_btn.clicked.connect(self.hide)
+        close_btn.clicked.connect(self._on_close_clicked)
         hbox.addWidget(close_btn)
         return header
+
+    def _on_close_clicked(self):
+        if self._tray_available:
+            self.hide()
+        else:
+            self.close()
 
     def _switch_page(self, idx):
         self._stack.setCurrentIndex(idx)
@@ -1536,11 +1558,7 @@ class DashboardWindow(QWidget):
             sub.setText(f"glimmer_1_5 · :{muse.get('port', 8081)} · hit {muse.get('cache_hit_pct', 0):.0f}%{dtps}" if installed else self._t("st_not_installed"))
             if hasattr(self, "_muse_btns"):
                 s_b, st_b, r_b = self._muse_btns
-                if not installed:
-                    for b in (s_b, st_b, r_b):
-                        b.setEnabled(False)
-                else:
-                    sync_service_buttons(s_b, st_b, r_b, st, mode=self._theme_mode, busy=False, compact=True)
+                sync_service_buttons(s_b, st_b, r_b, st, mode=self._theme_mode, busy=False, avail=installed, compact=True)
 
         jev = summary.get("jev") or {}
         if "jev" not in self._ops_busy and "jev" in self._ops_cards:
@@ -1666,6 +1684,8 @@ class DashboardWindow(QWidget):
         QTimer.singleShot(150, self._check_hide)
 
     def _check_hide(self):
+        if not self._tray_available:
+            return
         if QApplication.activeModalWidget() is not None:
             return
         if not self.isActiveWindow():
@@ -1860,6 +1880,7 @@ class CommandCenterApp(QSystemTrayIcon):
 
         self._bg_busy = False
         self._last_bg_ts = 0.0
+        self._last_icon_key = None
         self._reload_requested = False
         self._bg_relay = _DictRelay()
         self._bg_relay.got.connect(self._apply_bg_refresh)
@@ -2036,12 +2057,15 @@ class CommandCenterApp(QSystemTrayIcon):
         ai_menu = self.menu.addMenu(svg_icon("cpu", ic_g, 14), f"{self._t('menu_ai_stack')} ({ai_up}/4)")
 
         # 2a. Z13 Router (:8082)
+        rtr_installed = rtr_st != "not_installed"
         if rtr_st == "serving":
             rtr_sum = f"{rtr_c.get('backends_up', 0)}/3 · Q4:{rtr_c.get('routed_qwen4', 0)} M:{rtr_c.get('routed_muse', 0)}"
         elif rtr_st == "warning":
             rtr_sum = f"{self._t('st_degraded')} · {rtr_c.get('backends_up', 0)}/3"
         elif rtr_st == "stopped":
             rtr_sum = self._t("st_stopped")
+        elif rtr_st == "not_installed":
+            rtr_sum = self._t("st_not_installed")
         else:
             rtr_sum = "…"
         rtr_sub = ai_menu.addMenu(f"{self._t('menu_ai_router')} ({rtr_sum})")
@@ -2053,13 +2077,19 @@ class CommandCenterApp(QSystemTrayIcon):
         )
         rtr_sub.addSeparator()
         rtr_run = rtr_st in ("serving", "loading", "warning")
-        for lbl_k, act, en in [("btn_start", "start", not rtr_run), ("btn_stop", "stop", rtr_run), ("btn_restart", "restart", rtr_run)]:
+        for lbl_k, act, en in [
+            ("btn_start", "start", rtr_installed and not rtr_run),
+            ("btn_stop", "stop", rtr_installed and rtr_run),
+            ("btn_restart", "restart", rtr_installed and rtr_run),
+        ]:
             a = rtr_sub.addAction(self._t(lbl_k))
             a.setEnabled(en)
             a.triggered.connect(lambda _=False, ac=act: self._run_bg_action(lambda: self.ops.router.service_action(ac)))
 
         # 2b. Qwen4-35B (:8080)
-        if llm_ok:
+        if not llm_avail:
+            llm_sum = self._t("st_not_installed")
+        elif llm_ok:
             llm_sum = f"{self._t('st_serving')} · {llm_c.get('spec_mode', 'DFlash2')}"
         elif llm_running:
             llm_sum = self._t("st_loading")
@@ -2078,11 +2108,15 @@ class CommandCenterApp(QSystemTrayIcon):
         q4_sub.setEnabled(llm_avail)
 
         # 2c. Muse Glimmer 1.5 (:8081)
-        muse_sum = (
-            f"{self._t('st_serving')} · 1M · hit {muse_c.get('cache_hit_pct', 0):.0f}%"
-            if muse_st == "serving"
-            else (self._t("st_stopped") if muse_st == "stopped" else "…")
-        )
+        muse_installed = muse_st != "not_installed"
+        if muse_st == "serving":
+            muse_sum = f"{self._t('st_serving')} · 1M · hit {muse_c.get('cache_hit_pct', 0):.0f}%"
+        elif muse_st == "stopped":
+            muse_sum = self._t("st_stopped")
+        elif muse_st == "not_installed":
+            muse_sum = self._t("st_not_installed")
+        else:
+            muse_sum = "…"
         muse_sub = ai_menu.addMenu(f"{self._t('menu_ai_muse')} ({muse_sum})")
         muse_sub.addAction(self._t("menu_open_rtr_mon")).triggered.connect(lambda _=False: self._show_ops_center(0))
         muse_sub.addAction(self._t("menu_view_logs")).triggered.connect(
@@ -2092,17 +2126,25 @@ class CommandCenterApp(QSystemTrayIcon):
         )
         muse_sub.addSeparator()
         muse_run = muse_st in ("serving", "loading")
-        for lbl_k, act, en in [("btn_start", "start", not muse_run), ("btn_stop", "stop", muse_run), ("btn_restart", "restart", muse_run)]:
+        for lbl_k, act, en in [
+            ("btn_start", "start", muse_installed and not muse_run),
+            ("btn_stop", "stop", muse_installed and muse_run),
+            ("btn_restart", "restart", muse_installed and muse_run),
+        ]:
             a = muse_sub.addAction(self._t(lbl_k))
             a.setEnabled(en)
             a.triggered.connect(lambda _=False, ac=act: self._run_bg_action(lambda: self.ops.muse.service_action(ac)))
 
         # 2d. Jev NPU (:52625)
-        jev_sum = (
-            f"{jev_c.get('model', '--')} · :{jev_c.get('port', 52625)}"
-            if jev_st == "serving"
-            else (self._t("st_stopped") if jev_st == "stopped" else "…")
-        )
+        jev_installed = jev_st != "not_installed"
+        if jev_st == "serving":
+            jev_sum = f"{jev_c.get('model', '--')} · :{jev_c.get('port', 52625)}"
+        elif jev_st == "stopped":
+            jev_sum = self._t("st_stopped")
+        elif jev_st == "not_installed":
+            jev_sum = self._t("st_not_installed")
+        else:
+            jev_sum = "…"
         jev_sub = ai_menu.addMenu(f"{self._t('svc_jev')} ({jev_sum})")
         jev_sub.addAction(self._t("menu_jev_manage")).triggered.connect(lambda _=False: self._show_ops_center(1))
         jev_sub.addAction(self._t("menu_view_logs")).triggered.connect(
@@ -2110,7 +2152,9 @@ class CommandCenterApp(QSystemTrayIcon):
                 self._t("logs_jev_title"), self.ops.jev.get_logs, theme_watcher=self.theme_watcher, i18n=self.i18n
             ).exec()
         )
-        jev_sub.addAction(self._t("btn_restart")).triggered.connect(
+        jev_rst_act = jev_sub.addAction(self._t("btn_restart"))
+        jev_rst_act.setEnabled(jev_installed and jev_st in ("serving", "loading"))
+        jev_rst_act.triggered.connect(
             lambda _=False: self._run_bg_action(lambda: self.ops.jev.service_action("restart"))
         )
 
@@ -2257,6 +2301,10 @@ class CommandCenterApp(QSystemTrayIcon):
 
         label = {"battery": "B", "ac": "A", "profile-b": "B", "profile-p": "P", "profile-g": "G"}.get(icon_name, "Z")
         color = {"profile-p": "#F43F5E", "profile-g": "#FB923C", "battery": "#38BDF8", "ac": "#34D399"}.get(icon_name, "#94A3B8")
+        icon_key = (label, color)
+        if icon_key == self._last_icon_key:
+            return
+        self._last_icon_key = icon_key
         pixmap = QPixmap(TRAY_ICON_SIZE, TRAY_ICON_SIZE)
         pixmap.fill(Qt.GlobalColor.transparent)
         painter = QPainter(pixmap)
@@ -2283,7 +2331,7 @@ class CommandCenterApp(QSystemTrayIcon):
         def work():
             try:
                 if not self.theme_watcher.monitor_alive:
-                    self.theme_watcher.refresh()
+                    self.theme_watcher.refresh(from_worker=True)
                 self.power.check_auto_switch()
                 self.power.refresh_availability()
                 if self.display is not None:
@@ -2347,7 +2395,22 @@ def main():
     show_window = "--show" in sys.argv[1:]
     app = QApplication(sys.argv)
     signal.signal(signal.SIGINT, signal.SIG_DFL)
-    app.setQuitOnLastWindowClosed(False)
+
+    # Single-instance guard: clicking the launcher raises the running dashboard instead of duplicating the tray
+    instance_server = None
+    sock_name = f"strix-halo-command-center-{os.getuid()}"
+    if QLocalSocket is not None and QLocalServer is not None:
+        probe = QLocalSocket()
+        probe.connectToServer(sock_name)
+        if probe.waitForConnected(250):
+            probe.write(b"show\n" if show_window else b"ping\n")
+            probe.flush()
+            probe.waitForBytesWritten(250)
+            probe.disconnectFromServer()
+            sys.exit(0)
+        QLocalServer.removeServer(sock_name)
+        instance_server = QLocalServer()
+        instance_server.listen(sock_name)
 
     if not show_window and not QSystemTrayIcon.isSystemTrayAvailable():
         for _ in range(10):
@@ -2355,10 +2418,27 @@ def main():
             if QSystemTrayIcon.isSystemTrayAvailable():
                 break
 
+    has_tray = QSystemTrayIcon.isSystemTrayAvailable()
+    app.setQuitOnLastWindowClosed(not has_tray)
+
     tray = CommandCenterApp(app)
     app.setApplicationName(tray.config.get_app_name())
     signal.signal(signal.SIGUSR1, lambda *_: tray.request_reload())
-    if show_window:
+
+    if instance_server is not None:
+        def _on_ipc():
+            conn = instance_server.nextPendingConnection()
+            if conn is None:
+                return
+            conn.waitForReadyRead(200)
+            cmd = bytes(conn.readAll()).decode("utf-8", "ignore").strip()
+            conn.close()
+            if cmd == "show":
+                QTimer.singleShot(0, tray._show_dashboard)
+        instance_server.newConnection.connect(_on_ipc)
+        app.aboutToQuit.connect(instance_server.close)
+
+    if show_window or not has_tray:
         QTimer.singleShot(150, tray._show_dashboard)
     sys.exit(app.exec())
 

@@ -27,8 +27,8 @@ options amdgpu cwsr_enable=0
 ```
 
 - **`abmlevel=0`**: Disables Adaptive Backlight Management (eliminates washed-out contrast shifts on battery).
-- **`sg_display=0`**: Disables scatter-gather display scanout (prevents flicker under high GTT pressure when 65+ GiB of LLM weights are resident).
-- **`cwsr_enable=0`**: Disables Compute Wavefront Save-Restore, avoiding RDNA 3.5 (`gfx1151`) ROCm wavefront register-sync hangs.
+- **`sg_display=0`**: Disables scatter-gather display scanout (prevents flicker under high GTT pressure when 65+ GiB of LLM weights are resident). **Multi-monitor caveat**: forcing scanout buffers into the fixed BIOS UMA carveout with a `512 MiB` UMA size can exhaust VRAM when driving multiple external 4K/HiDPI displays — raise BIOS UMA to `2–4 GiB` or remove `sg_display=0` if you use multi-4K external monitors.
+- **`cwsr_enable=0`**: Disables Compute Wavefront Save-Restore, avoiding RDNA 3.5 (`gfx1151`) ROCm wavefront register-sync hangs (note: disables GPU compute preemption; pair with `GPU_MAX_HW_QUEUES=1` + `z13-router` `GpuGate`).
 - **Early KMS initramfs note**: On Ubuntu/Debian, `amdgpu` loads inside initramfs — run `sudo update-initramfs -u` after installing `/etc/modprobe.d/amdgpu.conf` (handled automatically by `./scripts/install.sh --system`).
 - **Critical S0i3 Sleep Warning**: **Do NOT set `options amdgpu ppfeaturemask=0xffff7fff`!** Clearing bit 15 (`PP_GFXOFF_MASK`) prevents the APU from reaching AMD S0i3 deepest sleep (`amd_pmc: Last suspend did not reach deepest state`), draining battery heavily in sleep. Leave `ppfeaturemask` at kernel default.
 
@@ -44,7 +44,7 @@ With 80 GiB of active LLM weights + KV caches resident in 121.5 GiB unified memo
 
 For `systemd --user` ROCm and XDNA2 NPU services (`osmos-muse-glimmer.service`, `flm-decision.service`) to raise `LimitMEMLOCK=infinity` without `Operation not permitted`, `./scripts/install.sh --system` also installs:
 - `/etc/systemd/user.conf.d/99-memlock.conf` (`DefaultLimitMEMLOCK=infinity`)
-- `/etc/security/limits.d/99-flm-memlock.conf` (`* soft/hard memlock unlimited`)
+- `/etc/security/limits.d/99-flm-memlock.conf` (`@render` / `@video` `soft/hard memlock unlimited`)
 
 Also ensure your desktop user belongs to the GPU/Docker groups (`sudo usermod -aG render,video,docker $USER`) and run `sudo z13ctl setup` for non-root TDP/RGB control (for Command Center optional system-service controls, standard passwordless `sudo -n` or running without Clash/NodeBabyLink works cleanly).
 
@@ -63,7 +63,7 @@ Sleep/resume on Strix Halo with 65+ GiB of pinned ROCm GTT buffers + USB4/NHI + 
 3. **`system/etc/udev/rules.d/90-z13-wakeup.rules`**:
    - Disables wakeup on ELAN9008 touchscreen/stylus, ITE8353 sensor hub, phantom `atkbd`, and ASUS lightbar (`0b05:18c6`), keeping lid switch (`PNP0C0D`), power button, and RTC wake intact.
 4. **`system/etc/systemd/sleep.conf.d/99-z13.conf`**:
-   - `HibernateDelaySec=5min` and `HibernateOnACPower=yes` (pairs with `suspend-then-hibernate` so closed-lid battery drain stays near zero).
+   - `HibernateDelaySec=5min` and `HibernateOnACPower=yes` (systemd ≥ 257; pairs with `suspend-then-hibernate` so closed-lid battery drain stays near zero). `./scripts/install.sh --system` only installs this file when `resume=` is active in `/proc/cmdline` (or `--force` is passed).
 
 ---
 

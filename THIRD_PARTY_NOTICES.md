@@ -68,7 +68,7 @@ SOFTWARE.
 
 ## 3. Lucide Icons (ISC License)
 
-Vector SVG icon paths embedded in `dashboard/src/modules/ui_theme.py` are adapted from **Lucide**:
+Vector SVG icon paths embedded in `dashboard/src/modules/ui_theme.py` and the dropdown chevron assets (`dashboard/assets/chevron-down-dark.svg`, `dashboard/assets/chevron-down-light.svg`) are adapted from **Lucide**:
 
 - Upstream repository: https://github.com/lucide-icons/lucide
 - License: ISC License

@@ -17,7 +17,15 @@ else
 fi
 
 APP_PY="$APP_DIR/src/command_center.py"
-PYTHON_BIN="${PYTHON_BIN:-$(command -v python3 || echo /usr/bin/python3)}"
+if [[ -z "${PYTHON_BIN:-}" ]]; then
+  for cand in /usr/bin/python3 "$(command -v python3 2>/dev/null || true)"; do
+    if [[ -n "$cand" && -x "$cand" ]] && "$cand" -c "import PyQt6" >/dev/null 2>&1; then
+      PYTHON_BIN="$cand"
+      break
+    fi
+  done
+  PYTHON_BIN="${PYTHON_BIN:-$(command -v python3 2>/dev/null || echo /usr/bin/python3)}"
+fi
 
 if [[ ! -f "$APP_PY" ]]; then
   echo "ERROR: Tray script not found at $APP_PY" >&2
@@ -32,9 +40,14 @@ TARGET_GROUP=""
 if [[ ${EUID:-$(id -u)} -eq 0 && -n "${SUDO_USER:-}" && "${SUDO_USER}" != "root" ]]; then
   TARGET_USER="$SUDO_USER"
   TARGET_GROUP=$(id -gn "$SUDO_USER" 2>/dev/null || echo "$SUDO_USER")
-  USER_HOME=$(getent passwd "$SUDO_USER" | cut -d: -f6)
+  USER_HOME=$(getent passwd "$SUDO_USER" | cut -d: -f6 || true)
 else
-  USER_HOME="$HOME"
+  USER_HOME="${HOME:-}"
+fi
+
+if [[ -z "$USER_HOME" || ! -d "$USER_HOME" ]]; then
+  echo "ERROR: Could not resolve valid home directory for target user (${TARGET_USER:-$(id -un)})" >&2
+  exit 1
 fi
 
 fix_owner() {
@@ -94,7 +107,19 @@ for conf_f in /etc/strix-halo/tray.conf "$USER_HOME/.config/strix-halo/tray.conf
   fi
 done
 
-DESKTOP_FILE_CONTENT="[Desktop Entry]
+APP_MENU_DESKTOP_CONTENT="[Desktop Entry]
+Type=Application
+Name=$APP_NAME
+Comment=Adaptive PyQt6 hardware & AI ops Command Center for AMD Strix Halo
+Exec=\"$PYTHON_BIN\" \"$APP_PY\" --show
+Icon=$ICON_NAME
+Terminal=false
+Categories=Utility;System;Settings;HardwareSettings;
+Keywords=power;battery;profile;asus;rog;strix-halo;ai;
+StartupNotify=false
+"
+
+AUTOSTART_DESKTOP_CONTENT="[Desktop Entry]
 Type=Application
 Name=$APP_NAME
 Comment=Adaptive PyQt6 hardware & AI ops Command Center for AMD Strix Halo
@@ -108,12 +133,12 @@ X-GNOME-Autostart-enabled=true
 "
 
 # Install either system-wide (only when app lives outside a private $HOME) OR per-user — never both!
-if [[ ${EUID:-$(id -u)} -eq 0 && "$APP_DIR" != "$USER_HOME"* ]]; then
+if [[ ${EUID:-$(id -u)} -eq 0 && "$APP_DIR" != "$USER_HOME" && "$APP_DIR" != "$USER_HOME"/* ]]; then
   SYSTEM_DESKTOP_DIR="/usr/share/applications"
   SYSTEM_AUTOSTART_DIR="/etc/xdg/autostart"
   mkdir -p "$SYSTEM_DESKTOP_DIR" "$SYSTEM_AUTOSTART_DIR"
-  printf "%s" "$DESKTOP_FILE_CONTENT" > "$SYSTEM_DESKTOP_DIR/strix-halo-tray.desktop"
-  printf "%s" "$DESKTOP_FILE_CONTENT" > "$SYSTEM_AUTOSTART_DIR/strix-halo-tray.desktop"
+  printf "%s" "$APP_MENU_DESKTOP_CONTENT" > "$SYSTEM_DESKTOP_DIR/strix-halo-tray.desktop"
+  printf "%s" "$AUTOSTART_DESKTOP_CONTENT" > "$SYSTEM_AUTOSTART_DIR/strix-halo-tray.desktop"
   chmod 644 "$SYSTEM_DESKTOP_DIR/strix-halo-tray.desktop" "$SYSTEM_AUTOSTART_DIR/strix-halo-tray.desktop"
   echo "Installed system-wide desktop launcher: $SYSTEM_DESKTOP_DIR/strix-halo-tray.desktop"
   echo "Enabled system-wide autostart entry:    $SYSTEM_AUTOSTART_DIR/strix-halo-tray.desktop"
@@ -121,8 +146,8 @@ if [[ ${EUID:-$(id -u)} -eq 0 && "$APP_DIR" != "$USER_HOME"* ]]; then
 else
   DESKTOP_FILE="$DESKTOP_DIR/strix-halo-tray.desktop"
   AUTOSTART_FILE="$AUTOSTART_DIR/strix-halo-tray.desktop"
-  printf "%s" "$DESKTOP_FILE_CONTENT" > "$DESKTOP_FILE"
-  printf "%s" "$DESKTOP_FILE_CONTENT" > "$AUTOSTART_FILE"
+  printf "%s" "$APP_MENU_DESKTOP_CONTENT" > "$DESKTOP_FILE"
+  printf "%s" "$AUTOSTART_DESKTOP_CONTENT" > "$AUTOSTART_FILE"
   chmod 644 "$DESKTOP_FILE" "$AUTOSTART_FILE"
   fix_owner "$DESKTOP_FILE" "$AUTOSTART_FILE"
   echo "Installed desktop launcher: $DESKTOP_FILE"
@@ -132,17 +157,24 @@ fi
 
 echo ""
 
-if [[ ${EUID:-$(id -u)} -eq 0 && "$APP_DIR" != "$USER_HOME"* ]]; then
+if [[ ${EUID:-$(id -u)} -eq 0 && "$APP_DIR" != "$USER_HOME" && "$APP_DIR" != "$USER_HOME"/* ]]; then
   CONF_DIR="/etc/strix-halo"
 else
   CONF_DIR="$USER_HOME/.config/strix-halo"
 fi
 mkdir -p "$CONF_DIR"
-[[ "$CONF_DIR" == "$USER_HOME"* ]] && fix_owner "$CONF_DIR"
+if [[ "$CONF_DIR" == "$USER_HOME" || "$CONF_DIR" == "$USER_HOME"/* ]]; then
+  fix_owner "$CONF_DIR"
+fi
 if [[ ! -f "$CONF_DIR/tray.conf" ]] || ! grep -qE '^[[:space:]]*APP_NAME=' "$CONF_DIR/tray.conf" 2>/dev/null; then
-  echo "APP_NAME=\"$APP_NAME\"" >> "$CONF_DIR/tray.conf"
+  if [[ -s "$CONF_DIR/tray.conf" && -n "$(tail -c 1 "$CONF_DIR/tray.conf" 2>/dev/null || true)" ]]; then
+    printf "\n" >> "$CONF_DIR/tray.conf"
+  fi
+  printf 'APP_NAME="%s"\n' "$APP_NAME" >> "$CONF_DIR/tray.conf"
   chmod 644 "$CONF_DIR/tray.conf"
-  [[ "$CONF_DIR" == "$USER_HOME"* ]] && fix_owner "$CONF_DIR/tray.conf"
+  if [[ "$CONF_DIR" == "$USER_HOME" || "$CONF_DIR" == "$USER_HOME"/* ]]; then
+    fix_owner "$CONF_DIR/tray.conf"
+  fi
 fi
 
 if ! command -v z13ctl >/dev/null 2>&1; then
@@ -156,7 +188,8 @@ if ! command -v z13ctl >/dev/null 2>&1; then
   echo ""
 fi
 
-# Safely notify ONLY actual Python command_center.py processes (never editors/grep/less)
+# Safely notify ONLY actual Python command_center.py processes owned by target user
+NOTIFY_USER="${TARGET_USER:-$(id -un)}"
 pids=()
 while read -r pid; do
   [[ -n "$pid" && "$pid" != "$$" ]] || continue
@@ -164,7 +197,7 @@ while read -r pid; do
   case "$comm" in
     python*) pids+=("$pid") ;;
   esac
-done < <(pgrep -f "src/command_center\.py([[:space:]]|$)" 2>/dev/null || true)
+done < <(pgrep -u "$NOTIFY_USER" -f "src/command_center\.py([[:space:]]|$)" 2>/dev/null || true)
 
 if [[ ${#pids[@]} -gt 0 ]]; then
   for pid in "${pids[@]}"; do
@@ -173,7 +206,7 @@ if [[ ${#pids[@]} -gt 0 ]]; then
       echo "Sent SIGUSR1 to tray process: $pid"
     fi
   done
-  echo "Tray processes notified; they will reload their UI shortly."
+  echo "Tray processes notified to reload tray.conf (restart the tray app after code upgrades)."
 else
   echo "No running tray process detected. Start it via the app menu or run: $PYTHON_BIN \"$APP_PY\" --show"
 fi

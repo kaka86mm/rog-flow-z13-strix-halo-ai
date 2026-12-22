@@ -2,9 +2,9 @@
 # Stop GPU/NPU LLM services cleanly BEFORE sleep.target (while user.slice is
 # still unfrozen) and restore only those that were running after wake.
 #
-# Covers:
-#   - Docker container: gufo-flashnext (ROCm/KFD + NPU + ~98GB GTT)
-#   - System services:  llama-embed.service, llama-rerank.service (Vulkan GPU)
+# Covers (customizable via /etc/default/llm-sleep-guard):
+#   - Docker container: gufo-flashnext (ROCm/KFD + NPU + ~38.7 GiB GTT)
+#   - System services:  SYS_UNITS=() by default (override in /etc/default/llm-sleep-guard if needed)
 #   - User services:    z13-router.service (:8082), osmos-muse-glimmer.service (:8081, ROCm), flm-decision.service (XDNA2 NPU)
 
 set -euo pipefail
@@ -13,12 +13,18 @@ LOG_TAG="llm-sleep-guard"
 STATE_DIR="/run/llm-sleep-guard"
 [ -f /etc/default/llm-sleep-guard ] && source /etc/default/llm-sleep-guard
 USER_NAME="${LLM_USER:-$(id -nu 1000 2>/dev/null || echo root)}"
-DOCKER_CT="gufo-flashnext"
-RESUME_UNIT="llm-sleep-resume-gufo.service"
-SYS_UNITS=(llama-embed.service llama-rerank.service)
-USER_UNITS=(z13-router.service osmos-muse-glimmer.service flm-decision.service)
+DOCKER_CT="${DOCKER_CT:-gufo-flashnext}"
+RESUME_UNIT="${RESUME_UNIT:-llm-sleep-resume-gufo.service}"
+declare -p SYS_UNITS >/dev/null 2>&1 || SYS_UNITS=()
+declare -p USER_UNITS >/dev/null 2>&1 || USER_UNITS=(z13-router.service osmos-muse-glimmer.service flm-decision.service)
 
 log() { logger -t "$LOG_TAG" "$*"; }
+
+record_once() {
+    local file="$1" item="$2"
+    touch "$file"
+    grep -qxF "$item" "$file" 2>/dev/null || echo "$item" >> "$file"
+}
 
 user_systemctl() {
     systemctl --machine="${USER_NAME}@.host" --user "$@"
@@ -33,9 +39,7 @@ is_active_or_starting() {
 
 stop_services() {
     mkdir -p "$STATE_DIR"
-    : > "$STATE_DIR/docker"
-    : > "$STATE_DIR/sys-units"
-    : > "$STATE_DIR/user-units"
+    touch "$STATE_DIR/docker" "$STATE_DIR/sys-units" "$STATE_DIR/user-units"
 
     log "=== Pre-sleep LLM/NPU guard starting ==="
 
@@ -53,7 +57,7 @@ stop_services() {
         u_state=$(user_systemctl is-active "$unit" 2>/dev/null || true)
         if is_active_or_starting "$u_state"; then
             log "Stopping user unit $unit ($USER_NAME, state=$u_state)"
-            echo "$unit" >> "$STATE_DIR/user-units"
+            record_once "$STATE_DIR/user-units" "$unit"
             local_t=45
             [[ "$unit" == "osmos-muse-glimmer.service" ]] && local_t=125
             timeout "$local_t" systemctl --machine="${USER_NAME}@.host" --user stop "$unit" 2>/dev/null || \
@@ -66,17 +70,17 @@ stop_services() {
         s_state=$(systemctl is-active "$unit" 2>/dev/null || true)
         if is_active_or_starting "$s_state"; then
             log "Stopping system unit $unit (state=$s_state)"
-            echo "$unit" >> "$STATE_DIR/sys-units"
+            record_once "$STATE_DIR/sys-units" "$unit"
             timeout 30 systemctl stop "$unit" 2>/dev/null || \
                 log "WARN: failed or timed out stopping system unit $unit"
         fi
     done
 
-    # 4. Stop main LLM Docker container (~98GB GTT + KFD + NPU)
+    # 4. Stop main LLM Docker container (~38.7 GiB GTT + KFD + NPU)
     if command -v docker >/dev/null 2>&1; then
         ct_status=$(docker inspect -f '{{.State.Status}}' "$DOCKER_CT" 2>/dev/null || echo "")
         if [[ "$ct_status" == "running" || "$ct_status" == "restarting" || "$need_docker_restore" -eq 1 ]]; then
-            echo "$DOCKER_CT" >> "$STATE_DIR/docker"
+            record_once "$STATE_DIR/docker" "$DOCKER_CT"
             if [[ "$ct_status" == "running" || "$ct_status" == "restarting" ]]; then
                 log "Stopping Docker container $DOCKER_CT (status=$ct_status)"
                 timeout 120 docker stop -t 30 "$DOCKER_CT" >/dev/null 2>&1 || \

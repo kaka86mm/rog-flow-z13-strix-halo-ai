@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import shutil
 import subprocess
 import time
@@ -9,9 +10,19 @@ from pathlib import Path
 
 _LOCAL_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
+
+def _safe_port_env(key, default):
+    raw = os.environ.get(key)
+    try:
+        p = int(str(raw).strip())
+        return p if 1 <= p <= 65535 else default
+    except (TypeError, ValueError):
+        return default
+
+
 LLM_CONTAINER = os.environ.get("Z13_LLM_CONTAINER", "gufo-flashnext")
-LLM_API_PORT = int(os.environ.get("Z13_LLM_PORT", "8080"))
-LLM_ROUTER_PORT = int(os.environ.get("Z13_ROUTER_PORT", "8082"))
+LLM_API_PORT = _safe_port_env("Z13_LLM_PORT", 8080)
+LLM_ROUTER_PORT = _safe_port_env("Z13_ROUTER_PORT", 8082)
 LLM_MODEL_ID = os.environ.get("Z13_QWEN4_MODEL", "qwen4-35b-a3b")
 LLM_STOP_TIMEOUT = 60  # seconds; clean KFD/GTT unload before stop
 LLM_CACHE_DIR = Path(os.environ.get("Z13_LLM_CACHE_DIR", str(Path.home() / "gufo-cache-qwen4")))
@@ -36,6 +47,7 @@ class LLMController:
 
     def __init__(self, notifier):
         self.notifier = notifier
+        self._sudo_denied = False
         self.available = self.check_available()
         self._meta_cache = None
         self._meta_ts = 0.0
@@ -48,11 +60,11 @@ class LLMController:
         if not shutil.which("docker"):
             return False
         result = self._run_docker(
-            ["inspect", "-f", "{{.State.Running}}", LLM_CONTAINER], timeout=5
+            ["inspect", "-f", "{{.State.Running}}", LLM_CONTAINER], timeout=5, allow_sudo=False
         )
         return bool(result and result.returncode == 0)
 
-    def _run_docker(self, args, timeout=15):
+    def _run_docker(self, args, timeout=15, allow_sudo=True):
         docker_bin = shutil.which("docker")
         if not docker_bin:
             return None
@@ -66,14 +78,18 @@ class LLMController:
             return result
         err_txt = ((result.stderr or "") + "\n" + (result.stdout or "")).lower() if result else ""
         if "permission denied" in err_txt or "got permission" in err_txt:
+            if not allow_sudo and self._sudo_denied:
+                return result
             try:
                 sudo_res = subprocess.run(
                     ["sudo", "-n", docker_bin] + args, capture_output=True, text=True, timeout=timeout
                 )
                 if sudo_res.returncode == 0:
+                    self._sudo_denied = False
                     return sudo_res
+                self._sudo_denied = True
             except Exception:
-                pass
+                self._sudo_denied = True
         return result
 
     def _result_error(self, result):
@@ -174,6 +190,7 @@ class LLMController:
         return f"{prefix}Serving :{LLM_API_PORT}" if ok else f"{prefix}Loading :{LLM_API_PORT}"
 
     def _action(self, verb, past, args, timeout):
+        self._sudo_denied = False
         if not self.available:
             self.notifier.notify(
                 "AI Engine",
@@ -232,7 +249,9 @@ class LLMController:
     def _read_gpu_hw(self):
         gtt_used = gtt_total = gpu_busy = apu_power = None
         try:
-            for card in sorted(Path("/sys/class/drm").glob("card[0-9]")):
+            for card in sorted(Path("/sys/class/drm").glob("card*")):
+                if not re.fullmatch(r"card\d+", card.name):
+                    continue
                 dev = card / "device"
                 used = _read_int(dev / "mem_info_gtt_used")
                 total = _read_int(dev / "mem_info_gtt_total")
@@ -243,7 +262,9 @@ class LLMController:
                     break
             for h in sorted(Path("/sys/class/hwmon").glob("hwmon*")):
                 if _read_str(h / "name") == "amdgpu":
-                    p = _read_int(h / "power1_average") or _read_int(h / "power1_input")
+                    p = _read_int(h / "power1_average")
+                    if p is None:
+                        p = _read_int(h / "power1_input")
                     if p is not None:
                         apu_power = p / 1_000_000.0
                     break
@@ -440,6 +461,9 @@ class LLMController:
             method="POST",
         )
         with _LOCAL_OPENER.open(req, timeout=60) as resp:
+            routed_target = resp.headers.get("X-Z13-Target")
+            if use_router and routed_target and routed_target.lower() != "qwen4":
+                raise RuntimeError(f"router failed over bench request to '{routed_target}' instead of qwen4")
             data = json.loads(resp.read().decode("utf-8", "replace"))
         t = data.get("timings") or {}
         u = data.get("usage") or {}

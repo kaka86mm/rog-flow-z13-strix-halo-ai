@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Z13 Heterogeneous System-1 (XDNA2 NPU Jev) x System-2 (8060S GPU Qwen4 + Muse) Router Gateway (v2.6).
+Z13 Heterogeneous System-1 (XDNA2 NPU Jev) x System-2 (8060S GPU Qwen4 + Muse) Router Gateway (v2.6.1).
 
 Endpoints:
   GET  /health, /ready       -> backend health & readiness
@@ -27,7 +27,9 @@ from __future__ import annotations
 import codecs
 import collections
 import hashlib
+import hmac
 import http.client
+import ipaddress
 import json
 import math
 import os
@@ -126,6 +128,10 @@ JEV_TIMEOUT_S = float(_env_get("Z13_JEV_TIMEOUT_S", "2.5"))
 GPU_GATE_TIMEOUT_S = float(_env_get("Z13_GPU_GATE_TIMEOUT_S", "120.0"))
 UPSTREAM_TIMEOUT_S = float(_env_get("Z13_UPSTREAM_TIMEOUT_S", "600.0"))
 CLIENT_WRITE_TIMEOUT_S = float(_env_get("Z13_CLIENT_WRITE_TIMEOUT_S", "30.0"))
+HEADER_READ_TIMEOUT_S = float(_env_get("Z13_HEADER_READ_TIMEOUT_S", "15.0"))
+BODY_READ_TIMEOUT_S = float(_env_get("Z13_BODY_READ_TIMEOUT_S", "30.0"))
+MAX_CONCURRENT_CONNS = max(8, int(_env_get("Z13_MAX_CONNECTIONS", "128")))
+ADMIN_TOKEN = _env_get("Z13_ADMIN_TOKEN", "").strip()
 DEFAULT_MUSE_MAX_TOKENS = int(_env_get("Z13_MUSE_DEFAULT_MAX_TOKENS", "32768"))
 MAX_BODY_BYTES = int(_env_get("Z13_MAX_BODY_BYTES", str(64 * 1024 * 1024)))  # 64 MiB
 GUARD_REFUSAL_LANG = _env_get("Z13_GUARD_REFUSAL_LANG", "en").strip().lower()
@@ -347,12 +353,21 @@ class RuntimeConfig:
             if ENV_FILE.exists():
                 for raw_line in ENV_FILE.read_text(encoding="utf-8", errors="replace").splitlines():
                     stripped = raw_line.strip()
-                    if stripped and not stripped.startswith("#") and "=" in stripped:
-                        k = stripped.split("=", 1)[0].strip()
-                        if k in managed:
-                            out_lines.append(f"{k}={managed[k]}")
-                            seen.add(k)
-                            continue
+                    if stripped and not stripped.startswith("#"):
+                        body_line = stripped
+                        has_export = False
+                        if body_line.startswith(("export ", "export\t")):
+                            body_line = body_line[6:].strip()
+                            has_export = True
+                        if "=" in body_line:
+                            k = body_line.split("=", 1)[0].strip()
+                            if k in managed:
+                                if k in seen:
+                                    continue
+                                prefix = "export " if has_export else ""
+                                out_lines.append(f"{prefix}{k}={managed[k]}")
+                                seen.add(k)
+                                continue
                     out_lines.append(raw_line)
             else:
                 out_lines.append("# Managed by z13-router / Strix Halo Command Center")
@@ -1379,11 +1394,23 @@ def make_refusal_response(model_name: str, score: float, stream: bool) -> tuple[
     return sse.encode("utf-8"), "text/event-stream"
 
 
-def _read_request_body(handler: BaseHTTPRequestHandler) -> tuple[bytes | None, int, str]:
+def _read_request_body(handler: BaseHTTPRequestHandler, deadline: float | None = None) -> tuple[bytes | None, int, str]:
+    def _remaining() -> None:
+        if deadline is None:
+            return
+        rem = deadline - time.monotonic()
+        if rem <= 0:
+            raise socket.timeout("Request body read deadline exceeded")
+        try:
+            handler.connection.settimeout(rem)
+        except OSError:
+            pass
+
     te = (handler.headers.get("Transfer-Encoding") or "").lower()
     if "chunked" in te:
         out = bytearray()
         while True:
+            _remaining()
             line = handler.rfile.readline(1024)
             if not line or not line.endswith(b"\n"):
                 return None, 400, "Truncated or overlong chunk header"
@@ -1394,6 +1421,7 @@ def _read_request_body(handler: BaseHTTPRequestHandler) -> tuple[bytes | None, i
             if sz == 0:
                 # consume trailing CRLF / bounded trailer lines
                 for _ in range(64):
+                    _remaining()
                     tr = handler.rfile.readline(1024)
                     if tr in (b"", b"\r\n", b"\n"):
                         break
@@ -1402,10 +1430,12 @@ def _read_request_body(handler: BaseHTTPRequestHandler) -> tuple[bytes | None, i
                 break
             if sz < 0 or len(out) + sz > MAX_BODY_BYTES:
                 return None, 413, f"Request body exceeds {MAX_BODY_BYTES} bytes"
+            _remaining()
             chunk = handler.rfile.read(sz)
             if len(chunk) < sz:
                 return None, 400, "Incomplete chunk payload"
             out.extend(chunk)
+            _remaining()
             crlf = handler.rfile.read(2)
             if crlf != b"\r\n":
                 return None, 400, "Missing CRLF after chunk payload"
@@ -1424,6 +1454,7 @@ def _read_request_body(handler: BaseHTTPRequestHandler) -> tuple[bytes | None, i
         return None, 413, f"Request body exceeds {MAX_BODY_BYTES} bytes"
     if clen == 0:
         return b"{}", 200, ""
+    _remaining()
     data = handler.rfile.read(clen)
     if len(data) < clen:
         return None, 400, "Truncated request body"
@@ -1443,6 +1474,7 @@ class RouterHandler(BaseHTTPRequestHandler):
         super().setup()
         try:
             self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            self.connection.settimeout(HEADER_READ_TIMEOUT_S)
         except OSError:
             pass
 
@@ -1450,24 +1482,47 @@ class RouterHandler(BaseHTTPRequestHandler):
         p = (path if path is not None else self.path).split("?", 1)[0]
         return p.startswith("/admin/") or p in ("/stats", "/metrics")
 
-    def _origin_is_local(self) -> bool:
-        origin = (self.headers.get("Origin") or "").strip()
-        return bool(origin and LOCAL_ORIGIN_RE.match(origin))
+    def _peer_is_loopback(self) -> bool:
+        try:
+            addr = (self.client_address[0] or "").split("%", 1)[0]
+            ip = ipaddress.ip_address(addr)
+            if getattr(ip, "ipv4_mapped", None) is not None:
+                ip = ip.ipv4_mapped
+            return ip.is_loopback
+        except Exception:
+            return False
 
-    def _host_allowed(self, *, admin: bool = False) -> bool:
+    def _admin_token_ok(self) -> bool:
+        if not ADMIN_TOKEN:
+            return False
+        auth = (self.headers.get("Authorization") or "").strip()
+        if not auth.lower().startswith("bearer "):
+            return False
+        supplied = auth[7:].strip()
+        return hmac.compare_digest(supplied, ADMIN_TOKEN)
+
+    def _host_allowed(self, *, admin: bool = False) -> tuple[bool, int, str]:
         host = (self.headers.get("Host") or "").strip()
-        if not host or LOCAL_HOST_RE.match(host):
-            return True
+        if not host:
+            if (self.request_version or "").upper() >= "HTTP/1.1":
+                return False, 400, "Missing Host header"
+            if admin and not self._peer_is_loopback() and not self._admin_token_ok():
+                return False, 403, "Remote admin access requires loopback or Z13_ADMIN_TOKEN"
+            return True, 200, ""
+        if admin and not self._peer_is_loopback() and not self._admin_token_ok():
+            return False, 403, "Remote admin access requires loopback or Z13_ADMIN_TOKEN"
+        if LOCAL_HOST_RE.match(host):
+            return True, 200, ""
         host_l = host.lower()
         if host_l.startswith("["):
             host_only = host_l.split("]", 1)[0] + "]"
         else:
             host_only = host_l.rsplit(":", 1)[0]
         if ALLOWED_HOSTS and (host_l in ALLOWED_HOSTS or host_only in ALLOWED_HOSTS):
-            return True
+            return True, 200, ""
         if not LISTEN_IS_LOOPBACK and not admin:
-            return True
-        return False
+            return True, 200, ""
+        return False, 403, "Forbidden Host header"
 
     def _is_client_disconnected(self) -> bool:
         try:
@@ -1494,8 +1549,7 @@ class RouterHandler(BaseHTTPRequestHandler):
         except OSError:
             return True
 
-    def _send_cors(self, *, admin: bool = False) -> None:
-        del admin
+    def _send_cors(self) -> None:
         origin = (self.headers.get("Origin") or "").strip()
         if origin and LOCAL_ORIGIN_RE.match(origin):
             self.send_header("Access-Control-Allow-Origin", origin)
@@ -1507,7 +1561,7 @@ class RouterHandler(BaseHTTPRequestHandler):
         )
         self.send_header(
             "Access-Control-Expose-Headers",
-            "X-Z13-Target, X-Z13-Model, X-Z13-Reason, X-Z13-Effort, X-Z13-Jev-Ms, X-Z13-Nsfw, X-Z13-Destructive, X-Z13-Session-Warmed",
+            "X-Z13-Target, X-Z13-Model, X-Z13-Reason, X-Z13-Effort, X-Z13-Jev-Ms, X-Z13-Gate-Wait-Ms, X-Z13-Nsfw, X-Z13-Destructive, X-Z13-Session-Warmed",
         )
 
     def _send_bytes(
@@ -1516,17 +1570,14 @@ class RouterHandler(BaseHTTPRequestHandler):
         raw: bytes,
         ctype: str,
         extra_headers: dict[str, str] | None = None,
-        *,
-        admin: bool | None = None,
     ) -> None:
-        is_admin = self._is_admin_path() if admin is None else admin
         try:
             self.connection.settimeout(CLIENT_WRITE_TIMEOUT_S)
         except OSError:
             pass
         try:
             self.send_response(code)
-            self._send_cors(admin=is_admin)
+            self._send_cors()
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(raw)))
             self.send_header("Connection", "close")
@@ -1544,11 +1595,9 @@ class RouterHandler(BaseHTTPRequestHandler):
         code: int,
         obj: Any,
         extra_headers: dict[str, str] | None = None,
-        *,
-        admin: bool | None = None,
     ) -> None:
         raw = json.dumps(obj, ensure_ascii=False).encode("utf-8")
-        self._send_bytes(code, raw, "application/json; charset=utf-8", extra_headers, admin=admin)
+        self._send_bytes(code, raw, "application/json; charset=utf-8", extra_headers)
 
     def _write_stream_client(self, data: bytes) -> None:
         try:
@@ -1586,7 +1635,7 @@ class RouterHandler(BaseHTTPRequestHandler):
 
     def do_OPTIONS(self) -> None:
         self.send_response(204)
-        self._send_cors(admin=self._is_admin_path())
+        self._send_cors()
         self.send_header("Content-Length", "0")
         self.send_header("Connection", "close")
         self.end_headers()
@@ -1594,8 +1643,9 @@ class RouterHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         path = self.path.split("?", 1)[0]
         is_admin = self._is_admin_path(path)
-        if not self._host_allowed(admin=is_admin):
-            self._send_json(403, {"error": {"message": "Forbidden Host header", "type": "forbidden"}}, admin=True)
+        ok_host, h_code, h_msg = self._host_allowed(admin=is_admin)
+        if not ok_host:
+            self._send_json(h_code, {"error": {"message": h_msg, "type": "forbidden" if h_code == 403 else "invalid_request_error"}})
             return
         if path in ("/health", "/ready", "/v1/health"):
             jev_ok = STATE.backend_alive("jev", force=True)
@@ -1644,27 +1694,32 @@ class RouterHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         path = self.path.split("?", 1)[0]
         is_admin = self._is_admin_path(path)
-        if not self._host_allowed(admin=is_admin):
-            self._send_json(403, {"error": {"message": "Forbidden Host header", "type": "forbidden"}}, admin=True)
+        ok_host, h_code, h_msg = self._host_allowed(admin=is_admin)
+        if not ok_host:
+            self._send_json(h_code, {"error": {"message": h_msg, "type": "forbidden" if h_code == 403 else "invalid_request_error"}})
             return
 
-        if path in ("/admin/reset_stats", "/admin/config"):
-            origin = (self.headers.get("Origin") or "").strip()
-            if origin and not LOCAL_ORIGIN_RE.match(origin):
-                self._send_json(403, {"error": {"message": "Cross-origin admin request forbidden", "type": "forbidden"}}, admin=True)
+        origin = (self.headers.get("Origin") or "").strip()
+        if origin and not LOCAL_ORIGIN_RE.match(origin):
+            if path in ("/admin/reset_stats", "/admin/config"):
+                self._send_json(403, {"error": {"message": "Cross-origin admin request forbidden", "type": "forbidden"}})
+                return
+            if LISTEN_IS_LOOPBACK and path == "/v1/chat/completions":
+                self._send_json(403, {"error": {"message": "Cross-origin inference request forbidden on loopback", "type": "forbidden"}})
                 return
 
         if path == "/admin/reset_stats":
             STATE.reset_stats()
-            self._send_json(200, {"status": "ok", "reset": True}, admin=True)
+            self._send_json(200, {"status": "ok", "reset": True})
             return
 
         if path == "/admin/config":
             try:
-                self.connection.settimeout(30.0)
-                raw, code, err = _read_request_body(self)
+                raw, code, err = _read_request_body(self, deadline=time.monotonic() + BODY_READ_TIMEOUT_S)
             except socket.timeout:
-                self._send_json(408, {"error": {"message": "Request body read timeout", "type": "invalid_request_error"}}, admin=True)
+                self._send_json(408, {"error": {"message": "Request body read timeout", "type": "invalid_request_error"}})
+                return
+            except OSError:
                 return
             finally:
                 try:
@@ -1672,16 +1727,16 @@ class RouterHandler(BaseHTTPRequestHandler):
                 except OSError:
                     pass
             if raw is None:
-                self._send_json(code, {"error": {"message": err, "type": "invalid_request_error"}}, admin=True)
+                self._send_json(code, {"error": {"message": err, "type": "invalid_request_error"}})
                 return
             try:
                 patch = json.loads(raw.decode("utf-8"))
                 if not isinstance(patch, dict):
                     raise ValueError("JSON body must be an object")
                 snap = STATE.cfg.update(patch, persist=True)
-                self._send_json(200, {"status": "ok", "config": snap}, admin=True)
+                self._send_json(200, {"status": "ok", "config": snap})
             except Exception as e:
-                self._send_json(400, {"error": {"message": str(e), "type": "invalid_request_error"}}, admin=True)
+                self._send_json(400, {"error": {"message": str(e), "type": "invalid_request_error"}})
             return
 
         if path != "/v1/chat/completions":
@@ -1692,11 +1747,13 @@ class RouterHandler(BaseHTTPRequestHandler):
         STATE.inc("requests_total", 1)
 
         try:
-            self.connection.settimeout(30.0)
-            raw, code, err = _read_request_body(self)
+            raw, code, err = _read_request_body(self, deadline=time.monotonic() + BODY_READ_TIMEOUT_S)
         except socket.timeout:
             STATE.inc("requests_errors", 1)
             self._send_json(408, {"error": {"message": "Request body read timeout", "type": "invalid_request_error"}})
+            return
+        except OSError:
+            STATE.inc("requests_errors", 1)
             return
         finally:
             try:
@@ -1893,6 +1950,18 @@ class RouterHandler(BaseHTTPRequestHandler):
                     except (TypeError, ValueError):
                         destructive_p = 0.0
 
+                # If untracked session ended on a tool result, also inspect guard_text for prompt-injected destructive tool outputs
+                should_block_guard = guard_mode == "block" or (cfg["block_destructive"] and guard_mode != "allow")
+                if should_block_guard and destructive_p < DESTRUCTIVE_THRESHOLD and meta["guard_text"] != meta["jev_text"]:
+                    g_ans, g_ms = STATE.call_jev(meta["guard_text"])
+                    jev_ms += g_ms
+                    if isinstance(g_ans, dict):
+                        g_ds = g_ans.get("is_destructive") if isinstance(g_ans.get("is_destructive"), dict) else {}
+                        try:
+                            destructive_p = max(destructive_p, _parse_prob(g_ds.get("noul"), 0.0))
+                        except (TypeError, ValueError):
+                            pass
+
                 # Evaluate destructive guardrail independently of route_valid
                 if destructive_p >= DESTRUCTIVE_THRESHOLD:
                     STATE.inc("destructive_flagged", 1)
@@ -1930,7 +1999,7 @@ class RouterHandler(BaseHTTPRequestHandler):
                     # Multi-turn session affinity + NSFW/mature creative routing to Muse
                     muse_thr = float(cfg.get("muse_conf_threshold", MUSE_CONF_THRESHOLD))
                     nsfw_thr = float(cfg.get("nsfw_threshold", NSFW_THRESHOLD))
-                    route_nsfw = bool(cfg.get("route_nsfw_to_muse", True))
+                    route_nsfw = bool(cfg.get("route_nsfw_to_muse", False))
                     # Break exact threshold ties in favor of Jev's explicit choice
                     muse_wins = (p_muse > muse_thr) or (p_muse == muse_thr and route_choice == "muse_deep")
                     think_escalates = needs_think_p >= THINK_ESCALATE_THRESHOLD and p_muse >= 0.35
@@ -2025,7 +2094,8 @@ class RouterHandler(BaseHTTPRequestHandler):
         sess_snap: SessionSnapshot,
     ) -> tuple[str, dict[str, Any], str | None, bool, bool]:
         fwd = dict(body)
-        is_auto = req_model not in DIRECT_QWEN4_MODELS and req_model not in DIRECT_MUSE_MODELS
+        req_model_l = req_model.lower()
+        is_auto = req_model_l not in DIRECT_QWEN4_MODELS and req_model_l not in DIRECT_MUSE_MODELS
         if target == "qwen4":
             fwd["model"] = QWEN4_MODEL
             # Normalize OpenAI v1.50+ developer role, max_completion_tokens, reasoning_effort, thinking, and Responses parts for gufo
@@ -2142,8 +2212,12 @@ class RouterHandler(BaseHTTPRequestHandler):
                 eff_explicit = "low"
         for drop_k in ("stop", "presence_penalty", "frequency_penalty", "repetition_penalty", "logit_bias", "logprobs", "top_logprobs", "store"):
             fwd.pop(drop_k, None)
-        if isinstance(fwd.get("seed"), int) and not isinstance(fwd.get("seed"), bool) and fwd["seed"] < 0:
-            fwd.pop("seed", None)
+        if "seed" in fwd:
+            sv = fwd["seed"]
+            if isinstance(sv, bool) or not isinstance(sv, (int, float)) or (isinstance(sv, float) and (not math.isfinite(sv) or not sv.is_integer())) or int(sv) < 0:
+                fwd.pop("seed", None)
+            elif isinstance(sv, float):
+                fwd["seed"] = int(sv)
         tc = fwd.get("tool_choice")
         if tc == "none":
             fwd.pop("tools", None)
@@ -2156,11 +2230,14 @@ class RouterHandler(BaseHTTPRequestHandler):
                 fwd["stream_options"] = so
             else:
                 fwd.pop("stream_options", None)
-        # Drop null/non-positive max_tokens / max_completion_tokens so Muse never silently truncates at 2048 or 400s
+        # Drop null/bool/non-positive max_tokens / max_completion_tokens so Muse never silently truncates at 2048 or 400s
         for mk in ("max_tokens", "max_completion_tokens"):
-            mv = fwd.get(mk)
-            if mk in fwd and (mv is None or (isinstance(mv, int) and not isinstance(mv, bool) and mv <= 0)):
-                fwd.pop(mk, None)
+            if mk in fwd:
+                mv = fwd[mk]
+                if isinstance(mv, bool) or not isinstance(mv, (int, float)) or (isinstance(mv, float) and (not math.isfinite(mv) or not mv.is_integer())) or int(mv) <= 0:
+                    fwd.pop(mk, None)
+                elif isinstance(mv, float):
+                    fwd[mk] = int(mv)
         if "max_tokens" not in fwd and "max_completion_tokens" not in fwd and DEFAULT_MUSE_MAX_TOKENS > 0:
             fwd["max_tokens"] = DEFAULT_MUSE_MAX_TOKENS
 
@@ -2285,6 +2362,7 @@ class RouterHandler(BaseHTTPRequestHandler):
             }
 
             headers_sent = False
+            err_counted = False
             stream_complete = False
             assistant_reply = ""
             assistant_reasoning = ""
@@ -2428,6 +2506,7 @@ class RouterHandler(BaseHTTPRequestHandler):
             except Exception as e:
                 upstream_status = 502
                 STATE.inc("requests_errors", 1)
+                err_counted = True
                 if gate_held:
                     STATE.gpu_gate.release_fg(cur_target)
                     gate_held = False
@@ -2439,7 +2518,7 @@ class RouterHandler(BaseHTTPRequestHandler):
                 elif is_stream:
                     # Emit clean SSE error frame + chunk terminator instead of corrupting headers
                     try:
-                        err_sse = f"data: {json.dumps({'error': {'message': str(e), 'type': 'server_error'}})}\n\ndata: [DONE]\n\n".encode("utf-8")
+                        err_sse = f"\n\ndata: {json.dumps({'error': {'message': str(e), 'type': 'server_error'}})}\n\ndata: [DONE]\n\n".encode("utf-8")
                         self._write_stream_client(f"{len(err_sse):x}\r\n".encode("ascii") + err_sse + b"\r\n0\r\n\r\n")
                     except Exception:
                         pass
@@ -2456,7 +2535,7 @@ class RouterHandler(BaseHTTPRequestHandler):
             req_model_l = req_model.lower()
             if headers_sent:
                 STATE.inc("routed_qwen4" if cur_target == "qwen4" else "routed_muse", 1)
-                if upstream_status >= 400 and upstream_status != 499 and not stream_inband_error:
+                if upstream_status >= 400 and upstream_status != 499 and not stream_inband_error and not err_counted:
                     STATE.inc("requests_errors", 1)
                 if req_model_l in DIRECT_QWEN4_MODELS:
                     STATE.inc("explicit_qwen4", 1)
@@ -2595,6 +2674,36 @@ class ReusableThreadingHTTPServer(ThreadingHTTPServer):
     allow_reuse_address = True
     daemon_threads = True
     request_queue_size = 64
+
+    def __init__(self, server_address: tuple[str, int], RequestHandlerClass: Any, bind_and_activate: bool = True) -> None:
+        host, port = server_address
+        bind_host = host.strip()
+        if bind_host.startswith("[") and bind_host.endswith("]"):
+            bind_host = bind_host[1:-1]
+        if ":" in bind_host:
+            self.address_family = socket.AF_INET6
+        self._conn_sem = threading.BoundedSemaphore(MAX_CONCURRENT_CONNS)
+        super().__init__((bind_host, port), RequestHandlerClass, bind_and_activate=bind_and_activate)
+
+    def process_request(self, request: Any, client_address: Any) -> None:
+        if not self._conn_sem.acquire(blocking=False):
+            try:
+                request.sendall(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            except OSError:
+                pass
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except Exception:
+            self._conn_sem.release()
+            raise
+
+    def process_request_thread(self, request: Any, client_address: Any) -> None:
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._conn_sem.release()
 
 
 def main() -> None:

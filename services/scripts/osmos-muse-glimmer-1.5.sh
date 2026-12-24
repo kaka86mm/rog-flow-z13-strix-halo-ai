@@ -1,5 +1,5 @@
 #!/bin/bash
-# Meta Muse Glimmer 1.5 (30B Native Meta INT4 Safetensors / GGUF W4A8 FQ4 gs=32 + Prompt Lookup + 15-Node Branching Tree DFlash-2 + ViT-G/14 Vision 4096-tok, full 1M context)
+# Meta Muse Glimmer 1.5 (30B Native Meta INT4 Safetensors / GGUF W4A8 FQ4 gs=32 + Prompt Lookup + EMA-Gated 15<->31-Node Hybrid Tree DFlash-2 + ViT-G/14 Vision 4096-tok, full 1M context)
 # Powered by libosmos v0.37.0 (native C + gfx1151 HIP kernels, zero Python runtime).
 # Runs on port 8081 without touching gufo-flashnext on port 8080.
 set -euo pipefail

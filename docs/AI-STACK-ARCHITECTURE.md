@@ -24,10 +24,19 @@ Inspection of both GGUF shards reveals **no quantization bug** — the model act
 - **Shard 1 (`23.02 GiB`, `35.90B` backbone, `5.51 bpw`)**: Unsloth Dynamic 2.0 protects sensitive layers (`Q6_K` on 24 `ffn_down_exps`, `Q5_K` on 17 expert layers, `Q8_0` on all Attention/SSM/Hyper-Connection weights).
 - **Shard 2 (`10.73 GiB`, `20.48B` single tensor `per_layer_token_embd.weight` in `IQ4_NL`)**: 16 hash-indexed Per-Layer Embedding tables (`160,003,584 × 128`). Because lookup reads only a few KB per token, it consumes RAM capacity but **almost zero memory bandwidth** during decode.
 
-### Why keep `d1-omni:2b` on NPU instead of `d3:flash` (9B) or `d3:ultra` (27B)?
-- `d1-omni:2b`: **`~80 ms`**, `4.2 GiB`, **only model with `audio_weight.q4nx`**. Binary routing (`Qwen4` vs `Muse`) & safety detection empirically hit `0.87–0.99` confidence.
-- `d3:mini` (4B): `~536 ms`, `3.2 GiB`, `DI 52.6`, no audio — the only worthwhile upgrade if you never need audio and want nuanced multi-class agent routing.
-- `d3:flash` (9B, `~1.0 s`, `5.7 + 8.0 GiB scratch`) & `d3:ultra` (27B, `~3.1 s`, `15.4 + 8.6 GiB scratch`): slower than Qwen4's own TTFT and eat 14–24 GiB of dual-residency headroom.
+### Why keep `d1-omni:2b` on NPU instead of `d1:3b` or `d3:*` (`flm v1.0.17` 6-Model Live Benchmark)?
+Benchmarked all 6 FastFlowLM `v1.0.17` System-One decision models live on our XDNA2 NPU across a 16-case 4-dimensional production router suite (`route`, `needs_thinking`, `is_nsfw`, `is_destructive`; 56 scored checks via `/v1/systemone`) under both `--pmode performance` and `--pmode turbo`:
+
+| FLM Model | Boot | Process RSS | Median Latency (`p95`) | Accuracy (56 checks) | Notes |
+|---|---:|---:|---:|---:|---|
+| **`d1-omni:2b` (Live Default)** | **`2.3 s`** | **`858 MB`** | **`82.6 ms`** (`83.3 ms`) | **`54/56` (`96.4%`)** | **Pareto-optimal**: only sub-100 ms model + only model with audio (`--pmode turbo`: `82.7 ms`, `0 ms` delta) |
+| `d1:3b` (3B) | `9.3 s` | `1,886 MB` | `123.8 ms` | `54/56` (`96.4%`) | `+50%` slower, `2.2×` RAM, identical accuracy |
+| `d3:lite` (0.8B) | `2.1 s` | `703 MB` | `214.7 ms` | `52/56` (`92.9%`) | Sequential Q4_K readout (`2.6×` slower, `think=9/12`) |
+| `d3:nano` (2B) | `3.5 s` | `1,192 MB` | `400.5 ms` | `53/56` (`94.6%`) | `4.8×` slower, lower accuracy than `d1-omni:2b` |
+| `d3:mini` (4B) | `6.2 s` | `1,461 MB` | `948.2 ms` | `56/56` (`100.0%`) | `11.5×` slower (slower than Qwen4 TTFT); no audio |
+| `d3:flash` (9B) | `10.1 s` | `2,194 MB` | `1,587.8 ms` | `56/56` (`100.0%`) | `19.2×` slower; eats dual-residency headroom |
+
+- **Why `d1-omni:2b` is `2.6×–19.2×` faster**: `d1-omni:2b` runs single-pass BFP16 System-One calibration across all 4 questions (`82.6 ms` total), whereas `d3:*` (`Q4_K` + `readout.safetensors`) evaluates questions sequentially (`215–1,588 ms`). `--pmode turbo` provides zero latency gain over `performance` on `d1-omni:2b`.
 
 ---
 

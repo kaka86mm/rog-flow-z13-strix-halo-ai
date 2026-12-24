@@ -12,12 +12,12 @@ The Strix Halo 128GB platform has a unique superpower: **121.5 GiB of unified me
 |---|---:|---|---:|---|
 | **Jev (`d1-omni:2b`)** | `:52625` | XDNA2 NPU | `~4.2 GiB` | **System 1**: ~80 ms zero-output-token structured probability router (`noul`/`choice`/`score`) + guardrail + native image/audio |
 | **Qwen4-35B-A3B (`UD-Q4_K_XL` + DFlash2)** | `:8080` | 8060S GPU | `~38.7 GiB` GTT | **System 2 Fast Lane**: 3B-active MoE (`THINK=off`), ultra-low TTFT (`61–150 ms`), 256K ctx — handles ~75% of routine Q&A/code |
-| **Muse Glimmer 1.5 (`30B Dense` + DFlash-2 + ViT-G/14)** | `:8081` | 8060S GPU | `~23.85 GiB` GTT* | **System 2 Deep Lane**: full 30B dense reasoning + **1M native context** (`Q4_1` QAT KV, `4.06 GiB`, full `FAST_PREFILL` + FQ4 fusion) + strong vision |
+| **Muse Glimmer 1.5 (`30B Dense` + DFlash-2 + ViT-G/14)** | `:8081` | 8060S GPU | `~27.7 GiB` GTT* | **System 2 Deep Lane**: full 30B dense reasoning + **1M native context** (`Q8_0` Global KV `kv_q8: true`, `6.91 GiB`, full `FAST_PREFILL` + FQ4 fusion) + 4096-tok Vision OCR |
 | **Z13 Router (`z13-router.py`)** | `:8082` | CPU | `~33 MiB` | OpenAI proxy, GPU Gate, Session Affinity, Shadow Warmup, Prometheus `/metrics` |
-| **OS + Desktop + Command Center + Kernel/Page Cache** | — | — | `~14 GiB` | Ubuntu 26.04 GNOME + PyQt6 tray (`~11 GiB`) + kernel slabs/page cache (`~3 GiB`) |
-| **Total Resident** | — | — | **`~80 GiB`** | **`~40 GiB` free headroom, `Swap = 0 B`** |
+| **OS + Desktop + Command Center + Kernel/Page Cache** | — | — | `~14 GiB` | Ubuntu 26.04 GNOME + desktop apps + PyQt6 tray (`~11 GiB`) + kernel slabs/page cache (`~3 GiB`) |
+| **Total Resident** | — | — | **`~83 GiB`** | **`~37 GiB` free headroom, `Swap = 0 B`** |
 
-> \* **Muse footprint breakdown**: `18.29 GiB` is the base 30B model + 1M `Q4_1` KV pool + scratch (`test_mg_safety_gpu`); full live process GTT (`23.85 GiB` on Native Meta INT4 / `23.89 GiB` on GGUF) additionally includes the DFlash-2 drafter (`~2.0 GiB`), ViT-G/14 `mmproj` (`~2.0 GiB`), and ROCm runtime buffers.
+> \* **Muse footprint breakdown**: With `kv_q8: true` (`Q8_0` Global KV, `15.6×` lower KLD), the shared 1M-token KV pool is `6.91 GiB` (`+2.84 GiB` over `Q4_1`'s `4.06 GiB`), yielding `~25.3 GiB` GTT with lazy ViT-G/14 unloaded and `~27.7 GiB` with ViT loaded (including DFlash-2 drafter `~2.0 GiB` and ROCm runtime buffers). With `kv_q8: false` (`Q4_1` KV), total Muse footprint is `~24.9 GiB` (`18.41 GiB` base without drafter/ViT).
 
 ### Why is `Qwen4-35B-A3B UD-Q4_K_XL` 34 GiB on disk?
 Inspection of both GGUF shards reveals **no quantization bug** — the model actually has **`56.38B` total parameters** (`5.14 bpw` average):
@@ -64,6 +64,6 @@ Because Qwen4 and Muse have incompatible tokenizers and architectures, raw KV te
 Both `gufo-flashnext` (`:8080`) and `osmos-serve` (`:8081`) set `GPU_MAX_HW_QUEUES=1`. If both run simultaneously on the same 8060S, they split LPDDR5X bandwidth and trigger KFD/MES preemption jitter.
 
 `GpuGate` implements a **same-backend-parallel / cross-backend-exclusive** lock:
-- Concurrent requests to the **same** backend enter immediately (`gate_wait = 0 ms`), preserving Muse's `S=4` (`148.0 tok/s`) and Qwen4's `S=3` native batching.
+- Concurrent requests to the **same** backend enter immediately (`gate_wait = 0 ms`), preserving Muse's `S=4` (`122.8–135.8 agg tok/s` under lossless `gs=32` W4A8) and Qwen4's `S=3` native batching.
 - Requests targeting the **other** backend wait cleanly for the active backend's in-flight step to complete (with strict backend alternation fairness and immediate preemption of idle shadow warmup), giving **`~0 ms` serial switching loss** and zero cross-process collisions.
 - Dual-residency memory safety: Muse's RAM prefix cache is capped at `12 GiB` (`services/scripts/osmos-meta-int4.json.example` / `services/scripts/osmos.json.example`) while `gufo` enforces both a `20 GiB` explicit RAM cache ceiling (`--cache-ram-bytes 21474836480`) and a `16 GiB` free RAM reserve (`--cache-ram-reserve-bytes`), keeping `Swap = 0 B` permanently.

@@ -327,14 +327,14 @@ index d229fb8..5c6a3a0 100644
  void lfm3_seq_fail(Lfm3Seq *s);
  /* a 64-bit key of what a saved state depends on (its format, the geometry, the ring, the model's file) */
 diff --git a/include/osmos/mg/forward.h b/include/osmos/mg/forward.h
-index 623c8c0..410bcf7 100644
+index 623c8c0..5358e9f 100644
 --- a/include/osmos/mg/forward.h
 +++ b/include/osmos/mg/forward.h
 @@ -92,6 +92,10 @@ bool mg_step_runs(MgForward *f, MgSeq *const *seqs, const uint32_t *lens, uint32
  bool mg_step_spans(MgForward *f, MgSeq *const *seqs, const uint32_t *lens, uint32_t runs, const int32_t *tokens,
                     const MgSpan *spans, uint32_t n_spans, char err[OSMOS_ERR]);
  bool mg_step(MgForward *f, MgSeq *s, const int32_t *tokens, uint32_t n, uint32_t rows, char err[OSMOS_ERR]);
-+/* Single-sequence branching tree verify (1..16 nodes, 0-ULP exact vs 1-row plain decode) + race-free KV/tap compact */
++/* Single-sequence branching tree verify (1..32 nodes, 0-ULP exact vs 1-row plain decode) + race-free KV/tap compact */
 +bool mg_step_tree(MgForward *f, MgSeq *s, const int32_t *tokens, const int8_t *parent, const uint8_t *depth,
 +                  uint32_t n_nodes, char err[OSMOS_ERR]);
 +bool mg_seq_compact_tree(MgSeq *s, const uint8_t *path, uint32_t keep, char err[OSMOS_ERR]);
@@ -464,10 +464,18 @@ index 0000000..47cd772
 +
 +#endif
 diff --git a/include/osmos/run/engine.h b/include/osmos/run/engine.h
-index 7aedbcf..188c810 100644
+index 7aedbcf..e90b77a 100644
 --- a/include/osmos/run/engine.h
 +++ b/include/osmos/run/engine.h
-@@ -253,6 +253,8 @@ bool osmos_sample_batch(Osmos *e, uint32_t row0, uint32_t rows, const OsmosSampl
+@@ -54,6 +54,7 @@ typedef struct OsmosFacts
+   uint32_t read_batch_cap;        /* max tokens in a multi-lane batched prefill when drafting (0: no extra cap) */
+   uint32_t n_layers;              /* transformer block count (for adapter validation & extraction) */
+   uint32_t d_model;               /* residual stream width n_embd (always populated across every family) */
++  uint64_t kv_q8_page_bytes;      /* bytes per KV_PAGE_TOKENS shared KV pool page under --kv-q8 (0 if same/unused) */
+ } OsmosFacts;
+ 
+ typedef struct OsmosOptions
+@@ -253,6 +254,8 @@ bool osmos_sample_batch(Osmos *e, uint32_t row0, uint32_t rows, const OsmosSampl
     (0-ULP identical to calling osmos_sample_batch per lane) */
  bool osmos_sample_rows(Osmos *e, uint32_t row0, uint32_t rows, const OsmosSampling *s, const uint64_t *seeds,
                         const uint64_t *pos, int32_t *ids, char err[OSMOS_ERR]);
@@ -476,7 +484,7 @@ index 7aedbcf..188c810 100644
  bool osmos_sample_except(Osmos *e, uint32_t row, const OsmosSampling *s, uint64_t position, const int32_t *except,
                           uint32_t n, int32_t *id, char err[OSMOS_ERR]);
  
-@@ -275,6 +277,8 @@ bool oseq_load_from(OsmosSeq *s, uint64_t bytes, StateSource src, void *ctx, cha
+@@ -275,6 +278,8 @@ bool oseq_load_from(OsmosSeq *s, uint64_t bytes, StateSource src, void *ctx, cha
  
  uint32_t osmos_block(const Osmos *e);
  bool oseq_draft_ready(const OsmosSeq *s);
@@ -485,7 +493,7 @@ index 7aedbcf..188c810 100644
  bool oseq_seed(OsmosSeq *s, int32_t from, int32_t to, char err[OSMOS_ERR]);
  bool oseq_seed_all(OsmosSeq *const *s, const int32_t *from, const int32_t *to, uint32_t n, char err[OSMOS_ERR]);
  int oseq_draft(OsmosSeq *s, int32_t y, float conf_min, float cum_min, int32_t drafts[OSMOS_MAX_BLOCK],
-@@ -282,6 +286,26 @@ int oseq_draft(OsmosSeq *s, int32_t y, float conf_min, float cum_min, int32_t dr
+@@ -282,6 +287,26 @@ int oseq_draft(OsmosSeq *s, int32_t y, float conf_min, float cum_min, int32_t dr
  bool oseq_draft_all(OsmosSeq *const *s, const int32_t *y, uint32_t n, float conf_min, float cum_min,
                      int32_t (*drafts)[OSMOS_MAX_BLOCK], float (*conf)[OSMOS_MAX_BLOCK], int *counts,
                      char err[OSMOS_ERR]);
@@ -2979,7 +2987,7 @@ index 0cc27d8..e60ae0e 100644
                                         uint32_t hrow, uint32_t hf, uint32_t chunk_base, uint32_t nc, uint32_t chunk,
                                         const SoftmaxState& st, const f8 o[kCols]) {
 diff --git a/kernels/fq4.hip b/kernels/fq4.hip
-index 12ec0fa..cc29f37 100644
+index 12ec0fa..3ac0c8d 100644
 --- a/kernels/fq4.hip
 +++ b/kernels/fq4.hip
 @@ -109,6 +109,87 @@ __global__ __launch_bounds__(256) void repack_q4k_kernel(const uint8_t* __restri
@@ -3310,26 +3318,17 @@ index 12ec0fa..cc29f37 100644
        }
        __syncthreads();
  #pragma unroll
-@@ -869,7 +1023,7 @@ __global__ __launch_bounds__(256) void fq4_wmma_blds_kernel(MultiSpec ms, uint32
-       }
-       __syncthreads();
-     }
--  } else if (si >= 0) {
-+  } else if (wp) {
-     float* y = ms.y[si];
-     const uint32_t ys = ms.ys[si], r0 = ltile * kTile;
- #pragma unroll
-@@ -878,10 +1032,217 @@ __global__ __launch_bounds__(256) void fq4_wmma_blds_kernel(MultiSpec ms, uint32
+@@ -878,11 +1032,218 @@ __global__ __launch_bounds__(256) void fq4_wmma_blds_kernel(MultiSpec ms, uint32
        if (!full_n && gt >= n_tok) continue;
        float* yt = y + (uint64_t) gt * ys + r0;
  #pragma unroll
 -      for (int j = 0; j < 8; j++) yt[2 * j + hf] = acc[rn][j];
 +      for (int j = 0; j < 8; j++)
 +        yt[2 * j + hf] = SOFTCAP ? apply_softcap_val(acc[rn][j], logit_scale, softcap) : acc[rn][j];
-+    }
-+  }
-+}
-+
+     }
+   }
+ }
+ 
 +#if !defined(__CUDACC__)
 +// Shared full-block (256-col) gs=32 RM=2 sub-block & block macros: reuse one sb[4] sequentially across rm=0 and rm=1
 +// via __builtin_amdgcn_sched_barrier(0) so RM=2 fits in <= 192 VGPRs (8 waves/SIMD, 0 spills, 19.0 KB union LDS),
@@ -3531,13 +3530,14 @@ index 12ec0fa..cc29f37 100644
 +#pragma unroll
 +        for (int j = 0; j < 8; j++) yt[2 * j + hf] = a[j];
 +      }
-     }
-   }
- }
++    }
++  }
++}
 +#endif  // !defined(__CUDACC__)
- 
++
  // --- Fused gate + up + SwiGLU directly into Fq4Act (0-ULP with fq4_mat(wg) + fq4_mat(wu) + fq4_swiglu_quant) ---
  
+ template <uint32_t NT>
 @@ -1134,6 +1495,9 @@ __global__ __launch_bounds__(256) void fq4_gate_up_swiglu_wmma(
  // <= 19 KB union LDS, 0 spills, 39.2 TOPS prefill, 0-ULP bit-exact): writes per-32-row wsum to oaxsum_part,
  // reduced in exact order 0..7 by sum8_xsum_kernel into oaxsum.
@@ -3949,10 +3949,11 @@ index 12ec0fa..cc29f37 100644
      }
      if (!ok()) return false;
      sum8_xsum_kernel<<<grid(tot), 256, 0, st(stream)>>>(out_act->part, tot, out_act->xsum);
-@@ -3700,12 +4336,22 @@ extern "C" bool mg_qk_rope_kv_runs(const MgKvRun* runs, uint32_t n_runs, uint32_
+@@ -3700,12 +4336,23 @@ extern "C" bool mg_qk_rope_kv_runs(const MgKvRun* runs, uint32_t n_runs, uint32_
      for (uint32_t i = 0; i < cnt; i++) {
        b.r[i] = runs[at + i];
        if (!b.r[i].q || !b.r[i].k || !b.r[i].v || !b.r[i].k_cache || !b.r[i].v_cache || b.r[i].pos0 < 0) return false;
++      if (b.r[i].n_tok && (uint64_t) b.r[i].pos0 + (uint64_t) b.r[i].n_tok - 1u > (uint64_t) INT32_MAX) return false;
 +      if (b.r[i].use_tree_depth) {
 +        if (b.r[i].n_tok > 32u) return false;
 +        for (uint32_t t = 0; t < b.r[i].n_tok; t++)
@@ -3973,7 +3974,7 @@ index 12ec0fa..cc29f37 100644
      } else {
        mg_qk_rope_kv_kernel<<<dim3(max_t, heads + kv_heads, cnt), kHalf, 0, st(stream)>>>(
            b, heads, kv_heads, wq, wk, eps, is_swa, freq, kv_fmt, ring_slots, page_shift);
-@@ -3735,9 +4381,12 @@ extern "C" bool mg_qk_rope_kv_ctrl(const MgKvCtrl* ctrl, uint32_t heads, uint32_
+@@ -3735,9 +4382,12 @@ extern "C" bool mg_qk_rope_kv_ctrl(const MgKvCtrl* ctrl, uint32_t heads, uint32_
      while ((1u << page_shift) < page_size) page_shift++;
    }
    const MgInvFreq freq = is_swa ? mg_inv_freq(rope_base) : MgInvFreq{};
@@ -3987,7 +3988,7 @@ index 12ec0fa..cc29f37 100644
    } else {
      mg_qk_rope_kv_ctrl_kernel<<<dim3(ctrl->max_tok, heads + kv_heads, ctrl->n_runs), kHalf, 0, st(stream)>>>(
          *ctrl, heads, kv_heads, wq, wk, eps, is_swa, freq, kv_fmt, ring_slots, page_shift);
-@@ -3752,3 +4401,243 @@ extern "C" bool mg_scale_softcap(float* x, uint64_t n, float scale, float cap, v
+@@ -3752,3 +4402,243 @@ extern "C" bool mg_scale_softcap(float* x, uint64_t n, float scale, float cap, v
    scale_softcap_kernel<<<grid(n), kThreads, 0, st(stream)>>>(x, n, scale, cap);
    return ok();
  }
@@ -9129,7 +9130,7 @@ index b7368e6..745b10b 100644
  
  static StateSeqOps mg_s_ops(const MgSeq *s)
 diff --git a/src/mg/hip_mg_step.c b/src/mg/hip_mg_step.c
-index b445e48..6f772b4 100644
+index b445e48..a43f4be 100644
 --- a/src/mg/hip_mg_step.c
 +++ b/src/mg/hip_mg_step.c
 @@ -27,8 +27,10 @@ void mg_forward_probe(MgForward *f, OsmosProbe fn, void *arg)
@@ -9255,7 +9256,7 @@ index b445e48..6f772b4 100644
    }
    return true;
  }
-@@ -379,13 +391,42 @@ static bool step_impl(MgForward *f, MgSeq *const *seqs, const uint32_t *lens, ui
+@@ -379,13 +391,44 @@ static bool step_impl(MgForward *f, MgSeq *const *seqs, const uint32_t *lens, ui
  bool mg_step_runs(MgForward *f, MgSeq *const *seqs, const uint32_t *lens, uint32_t runs, const int32_t *tokens,
                    char err[OSMOS_ERR])
  {
@@ -9277,6 +9278,8 @@ index b445e48..6f772b4 100644
 +  if (!f || !s || !tokens || !parent || !depth || !n_nodes || n_nodes > ATTN_TREE_MAX || n_nodes > f->logit_rows ||
 +      n_nodes > f->max_tokens)
 +    return osmos_fail(err, "mg_step_tree: invalid arguments or n_nodes past 32/logit_rows");
++  if (s->prompt_end && (uint64_t)s->pos + 1u < s->prompt_end)
++    return osmos_fail(err, "mg_step_tree: tree rows suppressed by prompt_end");
 +  if (parent[0] != -1 || depth[0] != 0u)
 +    return osmos_fail(err, "mg_step_tree: root node must have parent=-1 and depth=0");
 +  AttnTree at;
@@ -9300,7 +9303,7 @@ index b445e48..6f772b4 100644
  }
  
  bool mg_step(MgForward *f, MgSeq *s, const int32_t *tokens, uint32_t n, uint32_t rows, char err[OSMOS_ERR])
-@@ -402,7 +443,7 @@ bool mg_step(MgForward *f, MgSeq *s, const int32_t *tokens, uint32_t n, uint32_t
+@@ -402,7 +445,7 @@ bool mg_step(MgForward *f, MgSeq *s, const int32_t *tokens, uint32_t n, uint32_t
    const uint32_t V = (uint32_t)f->w->geo.n_vocab;
    if (!kept_ensure_pin_logits(&f->bufs, f->ledger, &f->pin_logits, &f->fixed_bytes, f->logit_rows, V, err))
      return false;
@@ -11897,9 +11900,18 @@ index f4dfe36..da57af5 100644
                           uint32_t n, int32_t *id, char err[OSMOS_ERR])
  {
 diff --git a/src/run/hip_engine_ds4.c b/src/run/hip_engine_ds4.c
-index 511dd17..43e5fcb 100644
+index 511dd17..4c062ff 100644
 --- a/src/run/hip_engine_ds4.c
 +++ b/src/run/hip_engine_ds4.c
+@@ -86,7 +86,7 @@ static void *m_open(const OsmosFiles *files, OsmosFacts *facts, char err[OSMOS_E
+                          ctx && ctx->type == GGUF_UINT32 ? (uint32_t)ctx->v.u : 0,
+                          osmos_stream_round_tokens(geo->n_experts, geo->n_used), (uint32_t)geo->window, true,
+                          (uint32_t)geo->n_experts, (uint32_t)geo->n_used, true, false, 0, 0, 0, 0, 0, 0, 0,
+-                         (uint32_t)geo->n_layers, (uint32_t)geo->n_embd};
++                         (uint32_t)geo->n_layers, (uint32_t)geo->n_embd, 0};
+   osmos_gguf_bytes(m->g, m->table, &facts->model_bytes, &facts->int4_bytes);
+   facts->kv_page_bytes = ds4_kv_page_bytes(geo);
+   facts->lane_state_bytes = 512ull << 20;
 @@ -320,4 +320,9 @@ const OsmosFamily osmos_ds4 = {
      NULL, /* seed_window: facts.seed_window */
      e_calib_register,
@@ -11911,9 +11923,18 @@ index 511dd17..43e5fcb 100644
 +    NULL,
  };
 diff --git a/src/run/hip_engine_hy4.c b/src/run/hip_engine_hy4.c
-index 80719cc..f2791c4 100644
+index 80719cc..e30a5e6 100644
 --- a/src/run/hip_engine_hy4.c
 +++ b/src/run/hip_engine_hy4.c
+@@ -79,7 +79,7 @@ static void *m_open(const OsmosFiles *files, OsmosFacts *facts, char err[OSMOS_E
+     return m_close(m), NULL;
+   *facts = (OsmosFacts){"hy_v4_flash", (uint32_t)geo->n_vocab, geo->native_ctx, HY4_LOGIT_ROWS, 0, true,
+                         (uint32_t)geo->n_experts, (uint32_t)geo->n_used, false, false, 0, 0, 0, 0, 0, 0, 0,
+-                        (uint32_t)geo->n_layers, (uint32_t)geo->n_embd};
++                        (uint32_t)geo->n_layers, (uint32_t)geo->n_embd, 0};
+   osmos_gguf_bytes(m->g, NULL, &facts->model_bytes, &facts->int4_bytes);
+   facts->kv_page_bytes = hy4_kv_page_bytes(geo, false);
+   return m;
 @@ -257,4 +257,9 @@ const OsmosFamily osmos_hy4 = {
      NULL,
      e_calib_register,
@@ -11925,9 +11946,18 @@ index 80719cc..f2791c4 100644
 +    NULL,
  };
 diff --git a/src/run/hip_engine_ink2.c b/src/run/hip_engine_ink2.c
-index 387fee9..41b13f3 100644
+index 387fee9..f707734 100644
 --- a/src/run/hip_engine_ink2.c
 +++ b/src/run/hip_engine_ink2.c
+@@ -57,7 +57,7 @@ static void *m_open(const OsmosFiles *files, OsmosFacts *facts, char err[OSMOS_E
+   *facts = (OsmosFacts){"inkling2", (uint32_t)geo->n_vocab, geo->native_ctx,
+                         osmos_stream_round_tokens(geo->n_experts, geo->n_used), geo->native_ctx, true,
+                         (uint32_t)geo->n_experts, (uint32_t)geo->n_used, false, false, 0, 0, 0, 0, 0, 0, 0,
+-                        (uint32_t)geo->n_layers, (uint32_t)geo->n_embd};
++                        (uint32_t)geo->n_layers, (uint32_t)geo->n_embd, 0};
+   osmos_gguf_bytes(m->g, NULL, &facts->model_bytes, &facts->int4_bytes);
+   facts->kv_page_bytes = ink2_kv_page_bytes(geo, true, NULL);
+   facts->lane_state_bytes = 64ull << 20; /* linear-attention per-lane recurrent state */
 @@ -345,4 +345,9 @@ const OsmosFamily osmos_ink2 = {
      e_seed_window,
      e_calib_register,
@@ -11939,9 +11969,18 @@ index 387fee9..41b13f3 100644
 +    NULL,
  };
 diff --git a/src/run/hip_engine_lfm3.c b/src/run/hip_engine_lfm3.c
-index e4225cd..2b1940e 100644
+index e4225cd..32dfe30 100644
 --- a/src/run/hip_engine_lfm3.c
 +++ b/src/run/hip_engine_lfm3.c
+@@ -76,7 +76,7 @@ static void *m_open(const OsmosFiles *files, OsmosFacts *facts, char err[OSMOS_E
+   /* seed_window: a DFlash2 drafter's context the prompt's last Q4X_DFLASH_WINDOW_MAX positions (its sliding window at
+      most, the loader's check) - 0 would leave every prompt unseeded, a drafted turn refused */
+   *facts = (OsmosFacts){"lfm3", (uint32_t)geo->n_vocab, geo->native_ctx, LFM3_LOGIT_ROWS, Q4X_DFLASH_WINDOW_MAX, false,
+-                        0, 0, false, false, 0, 0, 0, 0, 0, 0, 0, (uint32_t)geo->n_layers, (uint32_t)geo->n_embd};
++                        0, 0, false, false, 0, 0, 0, 0, 0, 0, 0, (uint32_t)geo->n_layers, (uint32_t)geo->n_embd, 0};
+   osmos_gguf_bytes(m->g, NULL, &facts->model_bytes, &facts->int4_bytes);
+   facts->kv_page_bytes = lfm3_kv_page_bytes(geo, m->lsa != NULL);
+   return m;
 @@ -196,6 +196,7 @@ static bool s_seed_all(void *p, OsmosSeq *const *seqs, const int32_t *from, cons
  }
  
@@ -11961,9 +12000,18 @@ index e4225cd..2b1940e 100644
 +    NULL, /* compact_tree */
  };
 diff --git a/src/run/hip_engine_m5.c b/src/run/hip_engine_m5.c
-index 170fb6a..bf88161 100644
+index 170fb6a..f1b7dee 100644
 --- a/src/run/hip_engine_m5.c
 +++ b/src/run/hip_engine_m5.c
+@@ -73,7 +73,7 @@ static void *m_open(const OsmosFiles *files, OsmosFacts *facts, char err[OSMOS_E
+   const uint32_t sr = geo->n_moe > 0 ? osmos_stream_round_tokens(geo->n_experts, geo->n_used) : OSMOS_LOGIT_ROWS;
+   *facts = (OsmosFacts){"mistral5", (uint32_t)geo->n_vocab, ctx, sr, 0, geo->n_moe > 0, (uint32_t)geo->n_experts,
+                         (uint32_t)geo->n_used, false, false, 0, 0, 0, 0, 0, 0, 0, (uint32_t)geo->n_layers,
+-                        (uint32_t)geo->n_embd};
++                        (uint32_t)geo->n_embd, 0};
+   facts->seed_window = ctx;
+   facts->vision = true, facts->embd = (uint32_t)geo->n_embd;
+   osmos_gguf_bytes(m->g, NULL, &facts->model_bytes, &facts->int4_bytes);
 @@ -361,4 +361,9 @@ const OsmosFamily osmos_m5 = {
      e_seed_window,
      e_calib_register,
@@ -11975,9 +12023,18 @@ index 170fb6a..bf88161 100644
 +    NULL,
  };
 diff --git a/src/run/hip_engine_mc5.c b/src/run/hip_engine_mc5.c
-index 95a225a..5c99f46 100644
+index 95a225a..ba332d7 100644
 --- a/src/run/hip_engine_mc5.c
 +++ b/src/run/hip_engine_mc5.c
+@@ -53,7 +53,7 @@ static void *m_open(const OsmosFiles *files, OsmosFacts *facts, char err[OSMOS_E
+   /* seed_window: the drafter's context the prompt's last Q4X_DFLASH_WINDOW_MAX positions (its window at most) */
+   *facts = (OsmosFacts){"minicpm5_moe", (uint32_t)geo->n_vocab, geo->native_ctx, MC5_LOGIT_ROWS,
+                         Q4X_DFLASH_WINDOW_MAX, true, (uint32_t)geo->n_experts, (uint32_t)geo->n_used, false, false, 0,
+-                        0, 0, 0, 0, 0, 0, (uint32_t)geo->n_layers, (uint32_t)geo->n_embd};
++                        0, 0, 0, 0, 0, 0, (uint32_t)geo->n_layers, (uint32_t)geo->n_embd, 0};
+   osmos_gguf_bytes(m->g, NULL, &facts->model_bytes, &facts->int4_bytes);
+   facts->kv_page_bytes =
+       2ull * (uint64_t)geo->n_layers * KV_PAGE_TOKENS * q4x_kv_row_bytes((uint32_t)(geo->n_kv_heads * geo->head_dim));
 @@ -219,4 +219,9 @@ const OsmosFamily osmos_mc5 = {
      e_seed_window,
      e_calib_register,
@@ -11989,10 +12046,13 @@ index 95a225a..5c99f46 100644
 +    NULL,
  };
 diff --git a/src/run/hip_engine_mg.c b/src/run/hip_engine_mg.c
-index b80b8a4..0907d7c 100644
+index b80b8a4..4c91079 100644
 --- a/src/run/hip_engine_mg.c
 +++ b/src/run/hip_engine_mg.c
-@@ -3,6 +3,8 @@
+@@ -1,8 +1,11 @@
+ /* Meta Muse-Glimmer-1.5 (general.architecture = "muse-glimmer") behind the Osmos engine interface */
++#include <hip/hip_runtime_api.h>
+ #include <stdlib.h>
  #include <string.h>
  
  #include "engine_impl.h"
@@ -12001,7 +12061,7 @@ index b80b8a4..0907d7c 100644
  #include "osmos/mg/forward.h"
  #include "osmos/mg/weights.h"
  #include "osmos/model/adapter.h"
-@@ -34,6 +36,7 @@ typedef struct Eng
+@@ -34,6 +37,7 @@ typedef struct Eng
    uint32_t seed_window;
    OsmosTapFn tap;
    void *tap_ctx;
@@ -12009,7 +12069,19 @@ index b80b8a4..0907d7c 100644
  } Eng;
  
  static void m_close(void *p)
-@@ -134,6 +137,8 @@ static void *e_create(const void *pm, const OsmosOptions *o, OsmosLedger *ledger
+@@ -70,9 +74,10 @@ static void *m_open(const OsmosFiles *files, OsmosFacts *facts, char err[OSMOS_E
+   const MgGeometry *geo = &m->w->geo;
+   *facts = (OsmosFacts){"muse-glimmer", (uint32_t)geo->n_vocab, geo->native_ctx, MG_LOGIT_ROWS,
+                         Q4X_DFLASH_WINDOW_MAX, false, 0, 0, false, true, (uint32_t)geo->n_embd, 0, 0, 0, 0, 0, 0,
+-                        (uint32_t)geo->n_layers, (uint32_t)geo->n_embd};
++                        (uint32_t)geo->n_layers, (uint32_t)geo->n_embd, 0};
+   osmos_gguf_bytes(m->g, NULL, &facts->model_bytes, &facts->int4_bytes);
+   facts->kv_page_bytes = mg_kv_page_bytes(geo, MG_KV_Q4_1);
++  facts->kv_q8_page_bytes = mg_kv_page_bytes(geo, MG_KV_Q8_0);
+   return m;
+ }
+ 
+@@ -134,6 +139,8 @@ static void *e_create(const void *pm, const OsmosOptions *o, OsmosLedger *ledger
      return e_destroy(e), NULL;
    e->round_tokens = lr;
    e->seed_window = e->df ? (uint32_t)e->df->geo.window : 0u;
@@ -12018,7 +12090,7 @@ index b80b8a4..0907d7c 100644
    return e;
  }
  
-@@ -212,16 +217,89 @@ static bool s_seed_all(void *p, OsmosSeq *const *seqs, const int32_t *from, cons
+@@ -212,16 +219,91 @@ static bool s_seed_all(void *p, OsmosSeq *const *seqs, const int32_t *from, cons
    return true;
  }
  
@@ -12071,6 +12143,7 @@ index b80b8a4..0907d7c 100644
 +  return s_draft_all_samp(p, seqs, y, NULL, NULL, n, conf_min, cum_min, drafts, conf, counts, err);
 +}
 +
++#ifndef OSMOS_CUDA_HIP_RUNTIME_API_H
 +static bool s_draft_tree(void *p, void *seq, int32_t y, const OsmosSampling *samp, uint64_t pos0, uint32_t max_depth,
 +                         uint32_t max_nodes, OsmosTree *out, char err[OSMOS_ERR])
  {
@@ -12106,24 +12179,40 @@ index b80b8a4..0907d7c 100644
 +{
 +  return mg_seq_compact_tree((MgSeq *)seq, path, keep, err);
 +}
++#endif
 +
  static bool e_calib_register(const void *p, struct OsmosCalibTap *tap, char err[OSMOS_ERR])
  {
    return mg_calib_register(fwd(p), tap, err);
-@@ -281,4 +359,9 @@ const OsmosFamily osmos_mg = {
+@@ -281,4 +363,15 @@ const OsmosFamily osmos_mg = {
      e_seed_window,
      e_calib_register,
      e_tap,
 +    s_draft_all_samp,
 +    NULL, /* seq_draft_cap */
++#ifdef OSMOS_CUDA_HIP_RUNTIME_API_H
++    NULL,
++    NULL,
++    NULL,
++#else
 +    s_draft_tree,
 +    e_step_tree,
 +    s_compact_tree,
++#endif
  };
 diff --git a/src/run/hip_engine_q4x.c b/src/run/hip_engine_q4x.c
-index f2da036..ba62f07 100644
+index f2da036..8e60744 100644
 --- a/src/run/hip_engine_q4x.c
 +++ b/src/run/hip_engine_q4x.c
+@@ -77,7 +77,7 @@ static void *m_open(const OsmosFiles *files, OsmosFacts *facts, char err[OSMOS_E
+                         geo->native_ctx > 0 ? (uint32_t)geo->native_ctx : 0,
+                         osmos_stream_round_tokens(geo->n_experts, geo->n_used), 0, true,
+                         (uint32_t)geo->n_experts, (uint32_t)geo->n_used, false, false, 0, 0, 0, 0, 0, 0, 0,
+-                        (uint32_t)geo->n_layers, (uint32_t)geo->n_embd};
++                        (uint32_t)geo->n_layers, (uint32_t)geo->n_embd, 0};
+   facts->seed_window = facts->native_ctx; /* the MTP head's cache: every position seeded, as llama.cpp's process() */
+   facts->vision = q4x_vision(geo, NULL), facts->embd = (uint32_t)geo->n_embd; /* (interleaved M-RoPE: image rows) */
+   osmos_gguf_bytes(m->g, m->table, &facts->model_bytes, &facts->int4_bytes);
 @@ -389,4 +389,9 @@ const OsmosFamily osmos_q4x = {
      e_seed_window, /* built drafter's window: DFlash2's sliding window (2048), or MTP's native_ctx */
      e_calib_register,
@@ -12576,7 +12665,7 @@ index bc646c3..3fe8948 100644
      return NULL;
    Mmproj *m = calloc(1, sizeof *m);
 diff --git a/tests/gpu/test_fq4_gpu.hip b/tests/gpu/test_fq4_gpu.hip
-index bd110a4..f2fa6b7 100644
+index bd110a4..db1ba3d 100644
 --- a/tests/gpu/test_fq4_gpu.hip
 +++ b/tests/gpu/test_fq4_gpu.hip
 @@ -17,6 +17,8 @@ extern "C" {
@@ -12597,8 +12686,8 @@ index bd110a4..f2fa6b7 100644
 -    CHECK(mg_qk_rope_kv_runs(&r2, 1u, H, HKV, HD, dwq, dwk, 1e-5f, swas[m], 500000.0f, fmts[m], swas[m] ? RING : 0u,
 -                             swas[m] ? 0u : PAGE, nullptr));
 -    CHECK(hipDeviceSynchronize() == hipSuccess);
-+    // Fast paths: n_tok = 16 (mg_qk_rope_kv_split4_kernel) and n_tok = 37 (mg_qk_rope_kv_fast_kernel)
-+    for (uint32_t nt_run : {16u, NT}) {
++    // Fast paths: n_tok = 16, 17, 32 (mg_qk_rope_kv_split4_kernel) and n_tok = 37 (mg_qk_rope_kv_fast_kernel)
++    for (uint32_t nt_run : {16u, 17u, 32u, NT}) {
 +      CHECK(hipMemset(dkc2, 0, cbytes) == hipSuccess && hipMemset(dvc2, 0, cbytes) == hipSuccess);
 +      CHECK(hipMemcpy(dq2, hq.data(), hq.size() * 4, hipMemcpyHostToDevice) == hipSuccess);
 +      for (uint32_t off = 0; off < NT; off += nt_run) {
@@ -12678,7 +12767,7 @@ index bd110a4..f2fa6b7 100644
  
    // 3) Fused Gate+Up+SwiGLU TMA-WS (part != NULL) + canary check
    std::vector<int8_t> qgot((size_t) CAP * R, (int8_t) 0x5A);
-@@ -825,6 +850,427 @@ static void test_fq4_tma_ws_large_prefill() {
+@@ -825,6 +850,430 @@ static void test_fq4_tma_ws_large_prefill() {
          hipFree(dosx2) == hipSuccess && hipFree(doxs2) == hipSuccess && hipFree(dpart) == hipSuccess);
  }
  
@@ -12715,7 +12804,7 @@ index bd110a4..f2fa6b7 100644
 +  CHECK(fq4_quant_x(dx, C, MAX_N, C, &act, nullptr));
 +  for (float cap : {0.0f, 30.0f}) {
 +    for (uint32_t ys : {R, R + 16u}) {
-+      for (uint32_t m : {1u, 7u, 16u, 37u, 135u}) {
++      for (uint32_t m : {1u, 7u, 16u, 17u, 24u, 32u, 37u, 135u}) {
 +        const size_t bytes = (size_t) m * ys * 4;
 +        CHECK(hipMemset(dy1, 0xA5, bytes) == hipSuccess);
 +        CHECK(hipMemset(dy2, 0x5A, bytes) == hipSuccess);
@@ -13068,8 +13157,8 @@ index bd110a4..f2fa6b7 100644
 +    CHECK(!q4x_df_topk_fast_prob_remap(dy_sub, 1u, 100u, 16u, dtiles, dval, didx, nullptr, nullptr, nullptr));
 +    std::vector<uint32_t> bad_tiles = {0u, TOTAL_ROWS / 16u + 99u};
 +    CHECK(hipMemcpy(dtiles, bad_tiles.data(), bad_tiles.size() * 4, hipMemcpyHostToDevice) == hipSuccess);
-+    Fq4Act act_bad = {daq, dsx, dxs, COLS, 16u, nullptr};
-+    for (uint32_t m : {1u, 15u}) {
++    Fq4Act act_bad = {daq, dsx, dxs, COLS, MAX_N, nullptr};
++    for (uint32_t m : {1u, 15u, 17u, 32u, 37u}) {
 +      CHECK(hipMemset(dy_sub, 0x5A, (size_t) m * 32u * 4) == hipSuccess);
 +      CHECK(fq4_mat_tiles(dfq, TOTAL_ROWS, dtiles, 2u, COLS, &act_bad, m, dy_sub, 32u, nullptr));
 +      CHECK(hipDeviceSynchronize() == hipSuccess);
@@ -13091,6 +13180,9 @@ index bd110a4..f2fa6b7 100644
 +    bad_r.n_tok = 2u, bad_r.tree_depth[0] = 0u, bad_r.tree_depth[1] = 16u;
 +    CHECK(!mg_qk_rope_kv_runs(&bad_r, 1u, 4u, 2u, 128u, dbase, dbase, 1e-5f, true, 500000.0f, ATTN_ROWS_F16, 64u, 0u,
 +                              nullptr));
++    bad_r.n_tok = 32u, bad_r.pos0 = INT32_MAX - 20, bad_r.tree_depth[1] = 1u;
++    CHECK(!mg_qk_rope_kv_runs(&bad_r, 1u, 4u, 2u, 128u, dbase, dbase, 1e-5f, true, 500000.0f, ATTN_ROWS_F16, 64u, 0u,
++                              nullptr));
 +  }
 +
 +  CHECK(hipFree(dpk) == hipSuccess && hipFree(dsc) == hipSuccess && hipFree(dof) == hipSuccess &&
@@ -13106,7 +13198,7 @@ index bd110a4..f2fa6b7 100644
  int main() {
    std::printf("[test_fq4_gpu] start\n");
    int devices = 0;
-@@ -835,6 +1281,11 @@ int main() {
+@@ -835,6 +1284,11 @@ int main() {
    test_q4_1();
    test_fq4_w4a8_invariance();
    test_fq4_tma_ws_large_prefill();
@@ -13119,7 +13211,7 @@ index bd110a4..f2fa6b7 100644
    test_scale_softcap();
    test_nan_subnormal_and_guards();
 diff --git a/tests/gpu/test_mg_attn_gpu.hip b/tests/gpu/test_mg_attn_gpu.hip
-index fa0c069..dcbe41f 100644
+index fa0c069..bccc461 100644
 --- a/tests/gpu/test_mg_attn_gpu.hip
 +++ b/tests/gpu/test_mg_attn_gpu.hip
 @@ -175,7 +175,7 @@ static void test_mode(bool is_swa, AttnRows fmt, uint32_t total_len, uint32_t wi
@@ -13131,7 +13223,7 @@ index fa0c069..dcbe41f 100644
    const uint64_t sb = attn_core_scratch(&desc);
    void* dscr = nullptr;
    CHECK(hipMalloc(&dscr, sb) == hipSuccess);
-@@ -341,6 +341,432 @@ static void test_mode(bool is_swa, AttnRows fmt, uint32_t total_len, uint32_t wi
+@@ -341,6 +341,623 @@ static void test_mode(bool is_swa, AttnRows fmt, uint32_t total_len, uint32_t wi
    if (dpages) CHECK(hipFree(dpages) == hipSuccess);
  }
  
@@ -13561,10 +13653,201 @@ index fa0c069..dcbe41f 100644
 +        hipFree(dvc_ref) == hipSuccess && hipFree(dpages) == hipSuccess);
 +}
 +
++// Covers NW=8 tree slices (kN=7, kN=20 -> slice0=16 + slice1=4), depth=15 + keep=16 compaction (path[15]=31),
++// and multi-tier Global Q8_0 across the 4096-key tier boundary (clen=1024 > page_size=512, one_page=false) + FQ4.
++static void test_tree_extra_paths() {
++  std::printf("  testing tree extra paths (NW=8 kN=7/20, depth=15 keep=16, Global Q8_0 pos0=4092 multi-page)...\n");
++  constexpr uint32_t H = 32, KV = 2, HD = 128, QDIM = H * HD, NB = QDIM / 256u, NS = QDIM / 32u;
++  constexpr uint32_t kPage = 512u, kPages = 10u, kMaxKeys = kPage * kPages;
++  constexpr uint32_t kPos0 = 4092u;
++  const uint64_t row_b = (uint64_t) KV * (HD / 32u) * 34u; // ATTN_ROWS_Q8_0
++  std::vector<int32_t> hpages(kPages);
++  for (uint32_t i = 0; i < kPages; i++) hpages[i] = (int32_t) ((i * 7u + 3u) % kPages);
++
++  // Build a 32-node tree whose deepest spine reaches depth=15 at node 31 (16-node path)
++  int8_t parent32[32];
++  parent32[0] = -1;
++  for (int i = 1; i <= 15; i++) parent32[i] = (int8_t) (i - 1); // spine 0..15 (depth 15 at node 15)
++  parent32[16] = 0;
++  for (int i = 17; i <= 31; i++) parent32[i] = (int8_t) (i - 1); // second spine 0->16->17..->31 (depth 15 at node 30, wait: 16 is d=1 -> 30 is d=15!)
++  parent32[31] = 14;                                             // node 31 has depth=15 via 0..14->31!
++
++  std::vector<float> hk_pre((size_t) kPos0 * KV * HD), hv_pre((size_t) kPos0 * KV * HD);
++  std::vector<float> hq_tree(32u * QDIM), hk_tree(32u * KV * HD), hv_tree(32u * KV * HD), hg_tree(32u * QDIM);
++  std::vector<float> hones(HD, 1.0f);
++  for (auto& x : hk_pre) x = randf() * 0.5f;
++  for (auto& x : hv_pre) x = randf() * 0.5f;
++  for (auto& x : hq_tree) x = randf() * 0.5f;
++  for (auto& x : hk_tree) x = randf() * 0.5f;
++  for (auto& x : hv_tree) x = randf() * 0.5f;
++  for (auto& x : hg_tree) x = randf();
++
++  float *dq = nullptr, *dk = nullptr, *dv = nullptr, *dg = nullptr, *dones = nullptr;
++  float *dout_tree = nullptr, *dout_ref = nullptr, *dq_tmp = nullptr, *dk_tmp = nullptr, *dv_tmp = nullptr;
++  float *dsx1 = nullptr, *dxs1 = nullptr, *dsx2 = nullptr, *dxs2 = nullptr;
++  int8_t *dq1 = nullptr, *dq2 = nullptr;
++  uint8_t *dkc = nullptr, *dvc = nullptr, *dkc_ref = nullptr, *dvc_ref = nullptr;
++  int32_t* dpages = nullptr;
++  CHECK(hipMalloc(&dq, 32ull * QDIM * 4) == hipSuccess && hipMalloc(&dk, hk_pre.size() * 4) == hipSuccess &&
++        hipMalloc(&dv, hv_pre.size() * 4) == hipSuccess && hipMalloc(&dg, 32ull * QDIM * 4) == hipSuccess &&
++        hipMalloc(&dones, HD * 4) == hipSuccess && hipMalloc(&dout_tree, 32ull * QDIM * 4) == hipSuccess &&
++        hipMalloc(&dout_ref, QDIM * 4) == hipSuccess && hipMalloc(&dq_tmp, 32ull * QDIM * 4) == hipSuccess &&
++        hipMalloc(&dk_tmp, 32ull * KV * HD * 4) == hipSuccess && hipMalloc(&dv_tmp, 32ull * KV * HD * 4) == hipSuccess &&
++        hipMalloc(&dq1, 32ull * QDIM) == hipSuccess && hipMalloc(&dq2, 32ull * QDIM) == hipSuccess &&
++        hipMalloc(&dsx1, 32ull * NS * 4) == hipSuccess && hipMalloc(&dxs1, 32ull * NB * 4) == hipSuccess &&
++        hipMalloc(&dsx2, 32ull * NS * 4) == hipSuccess && hipMalloc(&dxs2, 32ull * NB * 4) == hipSuccess &&
++        hipMalloc(&dkc, (size_t) kMaxKeys * row_b) == hipSuccess &&
++        hipMalloc(&dvc, (size_t) kMaxKeys * row_b) == hipSuccess &&
++        hipMalloc(&dkc_ref, (size_t) kMaxKeys * row_b) == hipSuccess &&
++        hipMalloc(&dvc_ref, (size_t) kMaxKeys * row_b) == hipSuccess && hipMalloc(&dpages, kPages * 4) == hipSuccess);
++  CHECK(hipMemcpy(dk, hk_pre.data(), hk_pre.size() * 4, hipMemcpyHostToDevice) == hipSuccess &&
++        hipMemcpy(dv, hv_pre.data(), hv_pre.size() * 4, hipMemcpyHostToDevice) == hipSuccess &&
++        hipMemcpy(dg, hg_tree.data(), hg_tree.size() * 4, hipMemcpyHostToDevice) == hipSuccess &&
++        hipMemcpy(dones, hones.data(), HD * 4, hipMemcpyHostToDevice) == hipSuccess &&
++        hipMemcpy(dpages, hpages.data(), kPages * 4, hipMemcpyHostToDevice) == hipSuccess);
++
++  AttnCoreDesc d = {};
++  d.heads = H, d.kv_heads = KV, d.dk = HD, d.dv = HD, d.k_rows = ATTN_ROWS_Q8_0, d.v_rows = ATTN_ROWS_Q8_0;
++  d.window = 0u, d.scaling = 1.0f / std::sqrt((float) HD);
++  d.term = ATTN_TERM_NONE, d.sink = ATTN_SINK_NONE, d.gate = ATTN_GATE_VALUE;
++  d.block = ATTN_BLOCK_HEADS, d.unit = 128, d.apart = false, d.slots = 0u;
++  d.max_tokens = 32u, d.max_keys = kMaxKeys, d.page_size = kPage, d.mg16 = true;
++  const uint64_t sb = attn_core_scratch(&d);
++  void* dscr = nullptr;
++  CHECK(hipMalloc(&dscr, sb) == hipSuccess);
++  char err[256] = "";
++  AttnCore* core = attn_core_create(&d, dscr, sb, err);
++  CHECK(core != nullptr);
++
++  // Fill prefix [0..kPos0) once into dkc_ref/dvc_ref
++  CHECK(hipMemset(dkc_ref, 0, (size_t) kMaxKeys * row_b) == hipSuccess &&
++        hipMemset(dvc_ref, 0, (size_t) kMaxKeys * row_b) == hipSuccess);
++  for (uint32_t off = 0; off < kPos0; off += 32u) {
++    const uint32_t n = kPos0 - off < 32u ? kPos0 - off : 32u;
++    MgKvRun r = {};
++    r.q = dq_tmp, r.k = dk + (size_t) off * KV * HD, r.v = dv + (size_t) off * KV * HD;
++    r.k_cache = dkc_ref, r.v_cache = dvc_ref, r.pages = dpages, r.n_tok = n, r.pos0 = (int32_t) off;
++    CHECK(mg_qk_rope_kv_runs(&r, 1, H, KV, HD, dones, dones, 1e-6f, false, 500000.0f, (uint32_t) ATTN_ROWS_Q8_0, 0u,
++                             kPage, nullptr));
++  }
++
++  for (uint32_t kn : {7u, 20u, 32u}) {
++    AttnTree tree{};
++    tree.n_nodes = kn;
++    tree.depth[0] = 0u, tree.anc[0][0] = 0u;
++    for (uint32_t i = 1u; i < kn; i++) {
++      const int8_t p = parent32[i];
++      tree.depth[i] = (uint8_t) (tree.depth[p] + 1u);
++      std::memcpy(tree.anc[i], tree.anc[p], tree.depth[i]);
++      tree.anc[i][tree.depth[i]] = (uint8_t) i;
++    }
++    CHECK(hipMemcpy(dkc, dkc_ref, (size_t) kMaxKeys * row_b, hipMemcpyDeviceToDevice) == hipSuccess &&
++          hipMemcpy(dvc, dvc_ref, (size_t) kMaxKeys * row_b, hipMemcpyDeviceToDevice) == hipSuccess &&
++          hipMemcpy(dq, hq_tree.data(), (size_t) kn * QDIM * 4, hipMemcpyHostToDevice) == hipSuccess &&
++          hipMemcpy(dk_tmp, hk_tree.data(), (size_t) kn * KV * HD * 4, hipMemcpyHostToDevice) == hipSuccess &&
++          hipMemcpy(dv_tmp, hv_tree.data(), (size_t) kn * KV * HD * 4, hipMemcpyHostToDevice) == hipSuccess);
++    MgKvRun tr = {};
++    tr.q = dq, tr.k = dk_tmp, tr.v = dv_tmp, tr.k_cache = dkc, tr.v_cache = dvc;
++    tr.pages = dpages, tr.n_tok = kn, tr.pos0 = (int32_t) kPos0, tr.use_tree_depth = true;
++    std::memcpy(tr.tree_depth, tree.depth, kn);
++    CHECK(mg_qk_rope_kv_runs(&tr, 1, H, KV, HD, dones, dones, 1e-6f, false, 500000.0f, (uint32_t) ATTN_ROWS_Q8_0, 0u,
++                             kPage, nullptr));
++    AttnStep st = {};
++    st.q = dq, st.n_tok = kn, st.pos0 = kPos0, st.gate = dg, st.out = dout_tree;
++    st.keys.k = dkc, st.keys.v = dvc, st.keys.n_keys = kPos0 + kn, st.keys.block_table = dpages;
++    CHECK(attn_core_run_tree(core, &st, &tree, nullptr, nullptr, nullptr, nullptr));
++    AttnStep st_fq = st;
++    st_fq.out = nullptr;
++    CHECK(attn_core_run_tree(core, &st_fq, &tree, dq2, dsx2, dxs2, nullptr));
++    Fq4Act ref_act = {dq1, dsx1, dxs1, QDIM, kn, nullptr};
++    CHECK(fq4_quant_x(dout_tree, QDIM, kn, QDIM, &ref_act, nullptr));
++    CHECK(hipDeviceSynchronize() == hipSuccess);
++
++    std::vector<int8_t> aq1(kn * QDIM), aq2(kn * QDIM);
++    std::vector<float> sx1(kn * NS), sx2(kn * NS), xs1(kn * NB), xs2(kn * NB), htree(kn * QDIM);
++    CHECK(hipMemcpy(aq1.data(), dq1, aq1.size(), hipMemcpyDeviceToHost) == hipSuccess &&
++          hipMemcpy(aq2.data(), dq2, aq2.size(), hipMemcpyDeviceToHost) == hipSuccess &&
++          hipMemcpy(sx1.data(), dsx1, sx1.size() * 4, hipMemcpyDeviceToHost) == hipSuccess &&
++          hipMemcpy(sx2.data(), dsx2, sx2.size() * 4, hipMemcpyDeviceToHost) == hipSuccess &&
++          hipMemcpy(xs1.data(), dxs1, xs1.size() * 4, hipMemcpyDeviceToHost) == hipSuccess &&
++          hipMemcpy(xs2.data(), dxs2, xs2.size() * 4, hipMemcpyDeviceToHost) == hipSuccess &&
++          hipMemcpy(htree.data(), dout_tree, htree.size() * 4, hipMemcpyDeviceToHost) == hipSuccess);
++    CHECK(std::memcmp(aq1.data(), aq2.data(), aq1.size()) == 0 &&
++          std::memcmp(sx1.data(), sx2.data(), sx1.size() * 4) == 0 &&
++          std::memcmp(xs1.data(), xs2.data(), xs1.size() * 4) == 0);
++
++    // Check critical tail nodes (incl. NW=8 slice boundary and depth=15 node 31) against 1-row plain reference
++    const uint32_t chk_nodes[] = {0u, kn - 1u, kn > 17u ? 17u : kn - 1u};
++    for (uint32_t u : chk_nodes) {
++      const uint32_t plen = (uint32_t) tree.depth[u] + 1u;
++      std::vector<float> pq(plen * QDIM), pk(plen * KV * HD), pv(plen * KV * HD);
++      for (uint32_t di = 0; di < plen; di++) {
++        const uint32_t nid = tree.anc[u][di];
++        std::memcpy(pq.data() + (size_t) di * QDIM, hq_tree.data() + (size_t) nid * QDIM, QDIM * 4);
++        std::memcpy(pk.data() + (size_t) di * KV * HD, hk_tree.data() + (size_t) nid * KV * HD, KV * HD * 4);
++        std::memcpy(pv.data() + (size_t) di * KV * HD, hv_tree.data() + (size_t) nid * KV * HD, KV * HD * 4);
++      }
++      uint8_t *rk = nullptr, *rv = nullptr;
++      CHECK(hipMalloc(&rk, (size_t) kMaxKeys * row_b) == hipSuccess &&
++            hipMalloc(&rv, (size_t) kMaxKeys * row_b) == hipSuccess &&
++            hipMemcpy(rk, dkc_ref, (size_t) kMaxKeys * row_b, hipMemcpyDeviceToDevice) == hipSuccess &&
++            hipMemcpy(rv, dvc_ref, (size_t) kMaxKeys * row_b, hipMemcpyDeviceToDevice) == hipSuccess &&
++            hipMemcpy(dq_tmp, pq.data(), pq.size() * 4, hipMemcpyHostToDevice) == hipSuccess &&
++            hipMemcpy(dk_tmp, pk.data(), pk.size() * 4, hipMemcpyHostToDevice) == hipSuccess &&
++            hipMemcpy(dv_tmp, pv.data(), pv.size() * 4, hipMemcpyHostToDevice) == hipSuccess);
++      MgKvRun lr = {};
++      lr.q = dq_tmp, lr.k = dk_tmp, lr.v = dv_tmp, lr.k_cache = rk, lr.v_cache = rv;
++      lr.pages = dpages, lr.n_tok = plen, lr.pos0 = (int32_t) kPos0;
++      CHECK(mg_qk_rope_kv_runs(&lr, 1, H, KV, HD, dones, dones, 1e-6f, false, 500000.0f, (uint32_t) ATTN_ROWS_Q8_0, 0u,
++                               kPage, nullptr));
++      AttnStep s1 = {};
++      s1.q = dq_tmp + (size_t) (plen - 1u) * QDIM, s1.n_tok = 1u, s1.pos0 = kPos0 + plen - 1u;
++      s1.keys.k = rk, s1.keys.v = rv, s1.keys.n_keys = kPos0 + plen, s1.keys.block_table = dpages;
++      s1.gate = dg + (size_t) u * QDIM, s1.out = dout_ref;
++      CHECK(attn_core_run(core, &s1, nullptr));
++      CHECK(hipDeviceSynchronize() == hipSuccess);
++      std::vector<float> href(QDIM);
++      CHECK(hipMemcpy(href.data(), dout_ref, QDIM * 4, hipMemcpyDeviceToHost) == hipSuccess);
++      CHECK(std::memcmp(href.data(), htree.data() + (size_t) u * QDIM, QDIM * 4) == 0);
++      CHECK(hipFree(rk) == hipSuccess && hipFree(rv) == hipSuccess);
++    }
++
++    // For kn==32, compact full depth=15 path (keep=16 ending at node 31) and verify 0-ULP parity
++    if (kn == 32u) {
++      MgCompactDesc cd = {};
++      cd.n_glob = 1u, cd.gkc[0] = dkc, cd.gvc[0] = dvc, cd.pages = dpages;
++      cd.page_size = kPage, cd.glob_row_bytes = (uint32_t) row_b;
++      cd.pos0 = kPos0, cd.keep = 16u;
++      std::memcpy(cd.path, tree.anc[31], 16u);
++      CHECK(mg_compact_kv_taps(&cd, nullptr));
++      AttnStep sa = {};
++      sa.q = dq + 31ull * QDIM, sa.n_tok = 1u, sa.pos0 = kPos0 + 15u;
++      sa.keys.k = dkc, sa.keys.v = dvc, sa.keys.n_keys = kPos0 + 16u, sa.keys.block_table = dpages;
++      sa.gate = dg + 31ull * QDIM, sa.out = dout_ref;
++      CHECK(attn_core_run(core, &sa, nullptr));
++      CHECK(hipDeviceSynchronize() == hipSuccess);
++      std::vector<float> hafter(QDIM);
++      CHECK(hipMemcpy(hafter.data(), dout_ref, QDIM * 4, hipMemcpyDeviceToHost) == hipSuccess);
++      CHECK(std::memcmp(hafter.data(), htree.data() + 31ull * QDIM, QDIM * 4) == 0);
++    }
++  }
++  std::printf("    NW=8 (kN=7/20), depth=15 keep=16 compact (node 31), Global Q8_0 pos0=4092 + FQ4: 0-ULP EXACT\n");
++
++  attn_core_destroy(core);
++  CHECK(hipFree(dscr) == hipSuccess && hipFree(dq) == hipSuccess && hipFree(dk) == hipSuccess &&
++        hipFree(dv) == hipSuccess && hipFree(dg) == hipSuccess && hipFree(dones) == hipSuccess &&
++        hipFree(dout_tree) == hipSuccess && hipFree(dout_ref) == hipSuccess && hipFree(dq_tmp) == hipSuccess &&
++        hipFree(dk_tmp) == hipSuccess && hipFree(dv_tmp) == hipSuccess && hipFree(dq1) == hipSuccess &&
++        hipFree(dq2) == hipSuccess && hipFree(dsx1) == hipSuccess && hipFree(dsx2) == hipSuccess &&
++        hipFree(dxs1) == hipSuccess && hipFree(dxs2) == hipSuccess && hipFree(dkc) == hipSuccess &&
++        hipFree(dvc) == hipSuccess && hipFree(dkc_ref) == hipSuccess && hipFree(dvc_ref) == hipSuccess &&
++        hipFree(dpages) == hipSuccess);
++}
++
  int main() {
    std::printf("[test_mg_attn_gpu] start\n");
    int devices = 0;
-@@ -357,6 +783,14 @@ int main() {
+@@ -357,6 +974,15 @@ int main() {
    // Global paged Q4_1 past 4096 keys: the 128 -> 512 key-chunk switch, a chunk straddling it, 512-key chunk merges
    // (the 1M context's whole range past 4K; the chunks' sum puts one step across 4096)
    test_mode(false, ATTN_ROWS_Q4_1, 4096 + 1000, 0);
@@ -13576,11 +13859,12 @@ index fa0c069..dcbe41f 100644
 +  test_tree_attn_0ulp(true, ATTN_ROWS_F16);
 +  test_tree_attn_0ulp(false, ATTN_ROWS_Q4_1);
 +  test_tree_attn_0ulp(false, ATTN_ROWS_Q8_0);
++  test_tree_extra_paths();
    // SWA with a step longer than the window (production: 4096-token steps over the 2048 window): the ring's
    // window + step slots keep every key a query of the step reads, wrapping many times
    test_mode(true, ATTN_ROWS_F16, 700, 96, 160);
 diff --git a/tests/gpu/test_mg_dflash_gpu.hip b/tests/gpu/test_mg_dflash_gpu.hip
-index e579b3e..edfe057 100644
+index e579b3e..0ea4de7 100644
 --- a/tests/gpu/test_mg_dflash_gpu.hip
 +++ b/tests/gpu/test_mg_dflash_gpu.hip
 @@ -17,6 +17,7 @@
@@ -13591,7 +13875,7 @@ index e579b3e..edfe057 100644
  #include "osmos/model/gguf.h"
  #include "osmos/model/qtype.h"
  #include "osmos/run/engine.h"
-@@ -124,6 +125,120 @@ static std::vector<int32_t> run_drafted(Osmos* e, const std::vector<int32_t>& pr
+@@ -124,6 +125,116 @@ static std::vector<int32_t> run_drafted(Osmos* e, const std::vector<int32_t>& pr
    return out;
  }
  
@@ -13663,13 +13947,9 @@ index e579b3e..edfe057 100644
 +    CHECK(osmos_step_tree(e, s, &tree, err));
 +    int32_t picks[OSMOS_TREE_MAX];
 +    if (samp && samp->temperature > 0.0f) {
-+      OsmosSampling sm[OSMOS_TREE_MAX];
 +      uint64_t ps_arr[OSMOS_TREE_MAX];
-+      for (uint32_t u = 0; u < tree.n_nodes; u++) {
-+        sm[u] = *samp;
-+        ps_arr[u] = gpos + (uint64_t) tree.depth[u];
-+      }
-+      CHECK(osmos_sample_positions(e, 0, tree.n_nodes, sm, ps_arr, picks, err));
++      for (uint32_t u = 0; u < tree.n_nodes; u++) ps_arr[u] = gpos + (uint64_t) tree.depth[u];
++      CHECK(osmos_sample_positions(e, 0, tree.n_nodes, samp, ps_arr, picks, err));
 +    } else {
 +      CHECK(osmos_greedy(e, 0, tree.n_nodes, picks, err));
 +    }
@@ -13712,7 +13992,7 @@ index e579b3e..edfe057 100644
  // A reflinked copy of the drafter with one Q4_K tensor's first block made non-uniform (sub-block 1's scale != 0's):
  // the same type and bytes, so only FQ4's uniformity check sees it. false when the filesystem can't reflink.
  static bool drafter_with_nonuniform(const char* src, const char* name, const std::string& dst) {
-@@ -216,17 +331,26 @@ int main() {
+@@ -216,17 +327,26 @@ int main() {
    prompt.resize((size_t) pn);
    std::printf("  prompt: %lld tokens\n", (long long) pn);
  
@@ -13741,7 +14021,7 @@ index e579b3e..edfe057 100644
    osmos_destroy(e_plain);
  
    // 2. DFlash-2 (B=16) drafted — MUST BE 100% BIT-EXACT WITH PLAIN!
-@@ -256,6 +380,77 @@ int main() {
+@@ -256,6 +376,77 @@ int main() {
                conf_min, cum_min, df_tps, df_tps / plain_tps, avg_acc, avg_k, draft_ms, ver_ms);
    std::printf("  0-ULP greedy parity (plain == drafted, %d tokens): EXACT!\n", N_GEN);
  
@@ -15135,7 +15415,7 @@ index ef7441e..f5d7b67 100644
  
  uint32_t multi_piece_need_k(const Lane *ln, uint32_t k, uint32_t pt)
 diff --git a/tools/serve/main.c b/tools/serve/main.c
-index fc45c23..c293725 100644
+index fc45c23..e4b14ed 100644
 --- a/tools/serve/main.c
 +++ b/tools/serve/main.c
 @@ -219,7 +219,9 @@ int main(int argc, char **argv)
@@ -15149,8 +15429,19 @@ index fc45c23..c293725 100644
    sv.read_batch_cap = fx.read_batch_cap;
    const uint64_t build_fill = sat_add_u64(sv.ram_kept, enc_reserve);
    uint64_t weight_est = (a.int4 && !a.int4_dense && fx.int4_bytes) ? fx.int4_bytes : fx.model_bytes;
+@@ -233,7 +235,9 @@ int main(int argc, char **argv)
+       (!a.kv_bytes && !a.kv_tokens && a.lanes > 1)
+           ? kv_vram_room(a.devices, sv.ram_kept, enc_reserve, a.lanes, fx.lane_state_bytes, weight_est)
+           : 0;
+-  const uint64_t kv_page_b = (a.kv_q4 && fx.kv_q4_page_bytes) ? fx.kv_q4_page_bytes : fx.kv_page_bytes;
++  const uint64_t kv_page_b = (a.kv_q4 && fx.kv_q4_page_bytes)   ? fx.kv_q4_page_bytes
++                             : (a.kv_q8 && fx.kv_q8_page_bytes) ? fx.kv_q8_page_bytes
++                                                                : fx.kv_page_bytes;
+   const uint32_t auto_kv = serve_auto_kv_tokens(sv.max_ctx, a.lanes, start_room, weight_est, kv_page_b,
+                                                 a.budget_bytes, fx.streams);
+   const OsmosOptions o = {.max_ctx = sv.max_ctx,
 diff --git a/tools/serve/multi.c b/tools/serve/multi.c
-index 08977ac..8c8498d 100644
+index 08977ac..55283fc 100644
 --- a/tools/serve/multi.c
 +++ b/tools/serve/multi.c
 @@ -1,5 +1,6 @@
@@ -15224,17 +15515,44 @@ index 08977ac..8c8498d 100644
    ln->g = *g, ln->st = READING, ln->produced = ln->accepted = ln->drafted = 0;
    const double now = now_ms();
    ln->t0 = saved_t0 > 0.0 ? saved_t0 : now;
-@@ -230,6 +274,9 @@ static void admit(Multi *m, const LaneMatch *lm, Gen *g, double saved_t0)
+@@ -243,6 +287,9 @@ static void admit(Multi *m, const LaneMatch *lm, Gen *g, double saved_t0)
      lane_fail(m, ln);
      return;
    }
 +  if (!ln->c->via || !strcmp(ln->c->via, "none") || !strcmp(ln->c->via, "slot") ||
 +      (size_t)ln->c->held.n < ln->pl.prev_len)
 +    pl_clear(&ln->pl);
-   for (int k = 0; k < m->n; k++)
-   {
-     const Lane *o = &m->lane[k];
-@@ -510,9 +557,30 @@ static void turn(void *scope)
+   ln->reused = ln->c->held.n;
+ }
+ 
+@@ -329,15 +376,19 @@ static void stop_lanes(Multi *m, bool all, long long rid, bool drop_wait)
+     Lane *ln = &m->lane[i];
+     if (ln->st == IDLE || (!all && ln->g.rid != rid))
+       continue;
+-    if (ln->st == READING && !conv_cancel_read(ln->c, m->sv))
++    if (ln->st == READING)
+     {
+-      char fwhy[OSMOS_ERR] = "";
+-      if (!conv_failed(ln->c, m->sv, fwhy))
++      pl_clear(&ln->pl);
++      if (!conv_cancel_read(ln->c, m->sv))
+       {
+-        if (emitted)
+-          (void)multi_flush(m);
+-        multi_fatal(m, fwhy);
+-        return; /* FATAL is terminal: never emit DONE after FATAL (serve_multi_fd cleans up ln->g & wait) */
++        char fwhy[OSMOS_ERR] = "";
++        if (!conv_failed(ln->c, m->sv, fwhy))
++        {
++          if (emitted)
++            (void)multi_flush(m);
++          multi_fatal(m, fwhy);
++          return; /* FATAL is terminal: never emit DONE after FATAL (serve_multi_fd cleans up ln->g & wait) */
++        }
+       }
+     }
+     lane_finish_q(m, ln, "cancel");
+@@ -510,9 +561,30 @@ static void turn(void *scope)
    }
    const bool read_ok = reading && (!answering || multi_can_read_piece(m));
    if (answering && (!read_ok || m->last_piece))
@@ -15267,24 +15585,23 @@ index 08977ac..8c8498d 100644
    if (m->fatal || m->stdout_closed || engine_stopped(m->evt))
      return;
    answering = false;
-@@ -543,6 +611,16 @@ int serve_multi_fd(Server *sv, Conv *lanes, int n, bool framed, int in_fd, bool
+@@ -543,6 +615,15 @@ int serve_multi_fd(Server *sv, Conv *lanes, int n, bool framed, int in_fd, bool
    m.reader.wake_rfd = m.reader.wake_wfd = -1; /* (zeroed fds are stdin's: a failure before the reader's init is not
                                                    to tear down fd 0) */
    m.sv = sv, m.n = n, m.framed = framed, m.wait_bytes_max = SERVE_WAIT_BYTES_MAX;
 +  m.mix_chunk = env_u32("OSMOS_MIX_CHUNK", SERVE_MIX_CHUNK_DEFAULT, 1048576u);
 +  m.mix_decode_max = env_u32("OSMOS_MIX_DECODE_ROUNDS", SERVE_MIX_DECODE_MAX_DEFAULT, 64u);
 +  m.mix_decode_ms = (double)env_u32("OSMOS_MIX_DECODE_MS", (uint32_t)SERVE_MIX_DECODE_MS_DEFAULT, 60000u);
-+  m.no_prompt_lookup =
-+      sv->no_prompt_lookup || (getenv("OSMOS_NO_PROMPT_LOOKUP") && getenv("OSMOS_NO_PROMPT_LOOKUP")[0] == '1');
-+  m.no_draft_backoff = getenv("OSMOS_NO_DRAFT_BACKOFF") && getenv("OSMOS_NO_DRAFT_BACKOFF")[0] == '1';
-+  m.no_hybrid_tree = getenv("OSMOS_NO_HYBRID_TREE") && getenv("OSMOS_NO_HYBRID_TREE")[0] == '1';
++  m.no_prompt_lookup = sv->no_prompt_lookup || env_bool("OSMOS_NO_PROMPT_LOOKUP", false);
++  m.no_draft_backoff = env_bool("OSMOS_NO_DRAFT_BACKOFF", false);
++  m.no_hybrid_tree = env_bool("OSMOS_NO_HYBRID_TREE", false);
 +  m.tree_nodes = env_u32("OSMOS_TREE_NODES", 31u, 31u);
 +  m.tree_ema_gate = env_f32("OSMOS_TREE_EMA_GATE", 4.5f);
 +  m.tree_sampled = env_bool("OSMOS_TREE_SAMPLED", true);
    m.kv_pages = sv->kv_pages, m.kv_page_tokens = sv->kv_page_tokens;
    if (!m.kv_pages && !m.kv_page_tokens)
    {
-@@ -560,7 +638,10 @@ int serve_multi_fd(Server *sv, Conv *lanes, int n, bool framed, int in_fd, bool
+@@ -560,7 +641,10 @@ int serve_multi_fd(Server *sv, Conv *lanes, int n, bool framed, int in_fd, bool
      return fprintf(stderr, "osmos-serve: the lanes could not be made\n"), SERVE_SETUP;
    }
    for (int i = 0; i < n; i++)
@@ -15295,7 +15612,7 @@ index 08977ac..8c8498d 100644
    sv->img.cap_max = ((uint32_t)n + SERVE_IMG_EXTRA_LANES) * GEN_IMAGES_MAX;
    if (!sv->img.bytes_max)
      sv->img.bytes_max = SERVE_IMG_BYTES_MAX;
-@@ -582,6 +663,7 @@ int serve_multi_fd(Server *sv, Conv *lanes, int n, bool framed, int in_fd, bool
+@@ -582,6 +666,7 @@ int serve_multi_fd(Server *sv, Conv *lanes, int n, bool framed, int in_fd, bool
      if (!m.fatal && m.lane[i].st == READING && !conv_cancel_read(m.lane[i].c, sv))
        (void)conv_restart(m.lane[i].c, sv);
      gen_free(&m.lane[i].g);
@@ -15471,7 +15788,7 @@ index 9dbdffd..2d7425f 100644
  }
 diff --git a/tools/serve/prompt_lookup.c b/tools/serve/prompt_lookup.c
 new file mode 100644
-index 0000000..8664683
+index 0000000..a0d2c55
 --- /dev/null
 +++ b/tools/serve/prompt_lookup.c
 @@ -0,0 +1,306 @@
@@ -15694,8 +16011,9 @@ index 0000000..8664683
 +{
 +  if (out_start)
 +    *out_start = 0;
++  const size_t idx_len = pl->prev_len < n ? pl->prev_len : n;
 +  const size_t total = n + 1u; /* committed[0..n-1] + anchor */
-+  if (!pl->prev_len || total < PL_KEY_TOKENS || !max_draft)
++  if (!idx_len || total < PL_KEY_TOKENS || !max_draft)
 +    return 0;
 +
 +  int32_t key_toks[PL_KEY_TOKENS];
@@ -15714,10 +16032,9 @@ index 0000000..8664683
 +  for (; cand != PL_NONE && visited < PL_MAX_CANDIDATES; cand = pl->prev[cand], visited++)
 +  {
 +    const size_t start = (size_t)cand;
-+    if (start >= pl->prev_len || start < PL_KEY_TOKENS)
-+      continue;
-+    /* Do not match the current suffix against itself */
-+    if (start >= n)
++    if (start >= pl->prev_len)
++      break;
++    if (start < PL_KEY_TOKENS || start >= idx_len)
 +      continue;
 +    /* Verify the 3-token key (hash collision guard) */
 +    bool key_ok = true;
@@ -15732,7 +16049,7 @@ index 0000000..8664683
 +    if (!key_ok)
 +      continue;
 +
-+    const size_t avail = (pl->prev_len - start) < max_draft ? (pl->prev_len - start) : max_draft;
++    const size_t avail = (idx_len - start) < max_draft ? (idx_len - start) : max_draft;
 +    if (!avail)
 +      continue;
 +    /* Boundary guard: skip candidates whose immediate continuation crosses message framing / EOS / vision keys */
@@ -15838,10 +16155,10 @@ index 0000000..ec8ae98
 +size_t pl_find(const PromptLookup *pl, const int32_t *committed, size_t n, int32_t anchor, size_t min_match,
 +               size_t max_draft, bool (*is_boundary)(int32_t tok, void *ctx), void *bctx, size_t *out_start);
 diff --git a/tools/serve/round.c b/tools/serve/round.c
-index d1947ea..7d2ad68 100644
+index d1947ea..698c272 100644
 --- a/tools/serve/round.c
 +++ b/tools/serve/round.c
-@@ -129,6 +129,195 @@ static bool sample_lane_rows(Multi *m, const Entry *e, const int32_t *toks, int3
+@@ -129,6 +129,201 @@ static bool sample_lane_rows(Multi *m, const Entry *e, const int32_t *toks, int3
    return true;
  }
  
@@ -15874,32 +16191,35 @@ index d1947ea..7d2ad68 100644
 +  const int32_t pos0 = oseq_position(ln->c->s);
 +  char err[OSMOS_ERR] = "";
 +  bool ran_tree = false;
-+  for (;;)
++  if (osmos_step_tree(sv->e, ln->c->s, tree, err))
 +  {
-+    if (osmos_step_tree(sv->e, ln->c->s, tree, err))
++    ran_tree = true;
++  }
++  else if (osmos_kv_full(sv->e))
++  {
++    /* Never evict warm IDLE or preempt READING lanes for optional speculative tree pages:
++       fall back immediately to the mandatory 1-row plain step and reclaim only if 1-row hits kv_full. */
++    OsmosSeq *s1 = ln->c->s;
++    int32_t t1 = ln->t;
++    for (;;)
 +    {
-+      ran_tree = true;
-+      break;
-+    }
-+    if (osmos_kv_full(sv->e))
-+    {
-+      if (multi_reclaim_any(m, true, 0))
-+        continue;
-+      if (m->fatal)
-+        return;
-+      /* Fall back cleanly to 1-row plain step rather than evicting a healthy lane over speculative tree pages */
-+      OsmosSeq *s1 = ln->c->s;
-+      int32_t t1 = ln->t;
-+      if (!osmos_batch(sv->e, &s1, &t1, 1, err))
++      if (osmos_batch(sv->e, &s1, &t1, 1, err))
++        break;
++      if (osmos_kv_full(sv->e))
 +      {
-+        if (osmos_kv_full(sv->e))
-+          multi_refuse_kv_full(m, ln, -1);
-+        else
-+          snprintf(ln->c->err, sizeof ln->c->err, "%s", err), lane_fail(m, ln);
++        if (multi_reclaim_any(m, true, 0))
++          continue;
++        if (m->fatal)
++          return;
++        multi_refuse_kv_full(m, ln, -1);
 +        return;
 +      }
-+      break;
++      snprintf(ln->c->err, sizeof ln->c->err, "%s", err), lane_fail(m, ln);
++      return;
 +    }
++  }
++  else
++  {
 +    snprintf(ln->c->err, sizeof ln->c->err, "%s", err);
 +    lane_fail(m, ln);
 +    return;
@@ -15977,15 +16297,18 @@ index d1947ea..7d2ad68 100644
 +    ln->drafted += (long long)(tree->n_nodes - 1u);
 +    ln->accepted += acc;
 +    draft_backoff_observe(m, ln, acc);
-+    /* If a Hybrid Prompt Lookup branch was overlaid and won, arm pl.resume for 0-ms GPU lookup next round */
-+    if (ln->pl_count > 0 && ln->pl_start + (size_t)ln->pl_count <= (size_t)ln->c->held.n)
++    /* Observe Hybrid Prompt Lookup outcome unconditionally (clears stale pl.resume on miss, arms on hit) */
++    if (ln->pl_count > 0)
 +    {
-+      int pl_hit = 0;
-+      const int pl_lim = acc < ln->pl_count ? acc : ln->pl_count;
-+      while (pl_hit < pl_lim && kept_toks[1 + pl_hit] == ln->c->held.v[ln->pl_start + (size_t)pl_hit])
-+        pl_hit++;
-+      if (pl_hit > 0)
++      if (ln->pl_start + (size_t)ln->pl_count <= (size_t)ln->c->held.n)
++      {
++        int pl_hit = 0;
++        const int pl_lim = acc < ln->pl_count ? acc : ln->pl_count;
++        while (pl_hit < pl_lim && kept_toks[1 + pl_hit] == ln->c->held.v[ln->pl_start + (size_t)pl_hit])
++          pl_hit++;
 +        pl_observe(&ln->pl, ln->pl_start, (size_t)ln->pl_count, (size_t)pl_hit);
++      }
++      ln->pl_count = 0;
 +    }
 +  }
 +  bool emitted = false;
@@ -16000,7 +16323,7 @@ index d1947ea..7d2ad68 100644
 +  int keep = end ? printed - 1 : acc + 1;
 +  if (ran_tree)
 +  {
-+    if (end && (int)tree->n_nodes - keep == 1 && !oseq_reach(ln->c->s))
++    if (end && (int)tree->n_nodes - keep == 1 && keep < path_len && !oseq_reach(ln->c->s))
 +      keep++;
 +    if (!oseq_compact_tree(ln->c->s, path, (uint32_t)keep, ln->c->err))
 +    {
@@ -16037,7 +16360,7 @@ index d1947ea..7d2ad68 100644
  static bool settle_prepare(Multi *m, const Entry *e, const int32_t *toks, const int32_t *picks, Settle *st,
                             bool *emitted)
  {
-@@ -137,6 +326,15 @@ static bool settle_prepare(Multi *m, const Entry *e, const int32_t *toks, const
+@@ -137,6 +332,15 @@ static bool settle_prepare(Multi *m, const Entry *e, const int32_t *toks, const
    int acc = 0;
    while (acc < e->k && pk[acc] == dr[acc])
      acc++;
@@ -16053,7 +16376,7 @@ index d1947ea..7d2ad68 100644
    ln->drafted += e->k, ln->accepted += acc;
    int printed = 1;
    const char *end = NULL;
-@@ -192,9 +390,15 @@ void round_all(Multi *m)
+@@ -192,9 +396,15 @@ void round_all(Multi *m)
    round_ensure_decode_pages(m);
    if (m->fatal || m->stdout_closed)
      return;
@@ -16071,10 +16394,10 @@ index d1947ea..7d2ad68 100644
      cap[j] = go[j]->g.spec ? round_lane_cap(m, go[j], kd[j]) : 0;
    const uint32_t slack = (int)sv->round_tokens > n ? sv->round_tokens - (uint32_t)n : 0;
 diff --git a/tools/serve/round_plan.c b/tools/serve/round_plan.c
-index 0006998..02d5220 100644
+index 0006998..42bfc39 100644
 --- a/tools/serve/round_plan.c
 +++ b/tools/serve/round_plan.c
-@@ -70,19 +70,126 @@ void round_ensure_decode_pages(Multi *m)
+@@ -70,19 +70,139 @@ void round_ensure_decode_pages(Multi *m)
    }
  }
  
@@ -16097,13 +16420,19 @@ index 0006998..02d5220 100644
 +   cost: shares matching prefix nodes, stays within the current verify tier (16 or 32 nodes so it never crosses the
 +   M=16 -> M=32 cliff), protects DFlash-2's top-8 nodes + active ancestor path, and removes only childless tail leaves
 +   to preserve strict topological parent ordering (0-ULP bit-exact under target verification). */
-+static uint32_t pl_overlay_tree(OsmosTree *tree, const int32_t *seq, uint32_t seq_len)
++static uint32_t pl_overlay_tree(OsmosTree *tree, const int32_t *seq, uint32_t seq_len, uint32_t max_total)
 +{
 +  if (!tree || !seq || !seq_len || tree->n_nodes < 1u || tree->n_nodes > OSMOS_TREE_MAX)
 +    return 0u;
++  if (max_total > OSMOS_TREE_MAX)
++    max_total = OSMOS_TREE_MAX;
++  if (tree->n_nodes > max_total)
++    return 0u;
 +  if (seq_len > OSMOS_TREE_MAX_DEPTH)
 +    seq_len = OSMOS_TREE_MAX_DEPTH;
-+  const uint32_t tier_cap = tree->n_nodes <= 16u ? 16u : OSMOS_TREE_MAX;
++  uint32_t tier_cap = tree->n_nodes <= 16u ? 16u : OSMOS_TREE_MAX;
++  if (tier_cap > max_total)
++    tier_cap = max_total;
 +  uint32_t cur = 0u, d = 0u;
 +  while (d < seq_len)
 +  {
@@ -16132,6 +16461,13 @@ index 0006998..02d5220 100644
 +      prot[i] = true;
 +    for (int32_t a = (int32_t)cur; a >= 0; a = tree->parent[a])
 +      prot[a] = true;
++    uint32_t unprot = 0u;
++    for (uint32_t i = 1u; i < tree->n_nodes; i++)
++      if (!prot[i])
++        unprot++;
++    const uint32_t max_add = free_slots + (unprot < want_evict ? unprot : want_evict);
++    if (d + max_add < 6u)
++      return d; /* do not evict DFlash-2 leaves if total overlaid length still cannot reach min overlay (6) */
 +    for (uint32_t ev = 0; ev < want_evict; ev++)
 +    {
 +      int32_t victim = -1;
@@ -16203,7 +16539,7 @@ index 0006998..02d5220 100644
      k[n] = 0, go[n] = ln;
      n++;
    }
-@@ -100,8 +207,9 @@ int round_plan_lanes(Multi *m, Lane **go, int32_t (*dr)[OSMOS_MAX_BLOCK], float
+@@ -100,8 +220,9 @@ int round_plan_lanes(Multi *m, Lane **go, int32_t (*dr)[OSMOS_MAX_BLOCK], float
    uint32_t need_draft = need1;
    for (int j = 0; j < n; j++)
    {
@@ -16215,25 +16551,28 @@ index 0006998..02d5220 100644
        continue;
      if (m->kv_pages)
      {
-@@ -124,7 +232,108 @@ int round_plan_lanes(Multi *m, Lane **go, int32_t (*dr)[OSMOS_MAX_BLOCK], float
+@@ -124,7 +245,113 @@ int round_plan_lanes(Multi *m, Lane **go, int32_t (*dr)[OSMOS_MAX_BLOCK], float
          need_draft += allow;
        }
      }
 -    at[nd] = j, ds[nd] = go[j]->c->s, ys[nd++] = go[j]->t;
 +    /* Prompt lookup before neural drafting: zero GPU drafter cost on verbatim copies & code edits */
++    bool pl_ready = false;
 +    if (!m->no_prompt_lookup && go[j]->c->held.n > 0)
 +    {
 +      const bool sampled = osmos_sampled(&go[j]->g.samp);
 +      if (pl_step(&go[j]->pl, (size_t)go[j]->c->held.n) &&
 +          pl_extend(&go[j]->pl, go[j]->c->held.v, (size_t)go[j]->c->held.n, sampled))
 +      {
++        pl_ready = true;
 +        const size_t min_m = PL_SAMPLED_MIN_MATCH;
 +        size_t match_start = 0;
 +        if (pl_find(&go[j]->pl, go[j]->c->held.v, (size_t)go[j]->c->held.n, go[j]->t, min_m, (size_t)cap_j,
 +                    pl_is_boundary, m->sv, &match_start) > 0 &&
-+            match_start < go[j]->pl.prev_len)
++            match_start < go[j]->pl.prev_len && match_start < (size_t)go[j]->c->held.n)
 +        {
-+          const size_t avail = go[j]->pl.prev_len - match_start;
++          const size_t idx_len = go[j]->pl.prev_len < (size_t)go[j]->c->held.n ? go[j]->pl.prev_len : (size_t)go[j]->c->held.n;
++          const size_t avail = idx_len - match_start;
 +          const int take_pl = (int)(avail < (size_t)cap_j ? avail : (size_t)cap_j);
 +          if (take_pl > 0)
 +          {
@@ -16262,7 +16601,7 @@ index 0006998..02d5220 100644
 +        (!osmos_sampled(&go[0]->g.samp) || m->tree_sampled))
 +    {
 +      uint32_t max_nodes = m->tree_nodes;
-+      if (max_nodes > 15u && m->tree_ema_gate > 0.0f && go[0]->draft_ema < m->tree_ema_gate)
++      if (max_nodes > 15u && (cap_j <= 2 || (m->tree_ema_gate > 0.0f && go[0]->draft_ema < m->tree_ema_gate)))
 +        max_nodes = 15u;
 +      if ((uint32_t)slack < max_nodes)
 +        max_nodes = (uint32_t)slack;
@@ -16273,10 +16612,10 @@ index 0006998..02d5220 100644
 +      {
 +        const uint32_t p1 = kv_pages_for(pos + 1u, pt);
 +        const uint32_t spare_t = free_p > need1 ? free_p - need1 : 0u;
-+        const uint64_t max_pos_p = (uint64_t)(p1 + spare_t) * pt;
-+        const uint32_t kv_cap = max_pos_p > pos + 1u ? (uint32_t)(max_pos_p - (pos + 1u)) : 0u;
-+        if (kv_cap < max_nodes)
-+          max_nodes = kv_cap;
++        const uint64_t max_pos_p = ((uint64_t)p1 + (uint64_t)spare_t) * (uint64_t)pt;
++        const uint64_t kv_cap = max_pos_p > pos + 1ull ? max_pos_p - (pos + 1ull) : 0ull;
++        if (kv_cap < (uint64_t)max_nodes)
++          max_nodes = (uint32_t)kv_cap;
 +      }
 +      if (max_nodes > 0u)
 +      {
@@ -16293,18 +16632,20 @@ index 0006998..02d5220 100644
 +        if (tree_out->n_nodes >= 2u)
 +        {
 +          /* Hybrid Prompt Lookup x DFlash-2 Tree: overlay short (6..15 tok) historical matches at 0 ms GPU cost */
-+          if (!m->no_prompt_lookup && !m->no_hybrid_tree && go[0]->pl.armed && go[0]->pl.prev_len > 0)
++          if (!m->no_prompt_lookup && !m->no_hybrid_tree && pl_ready && go[0]->pl.prev_len > 0)
 +          {
 +            size_t m_start = 0;
++            const size_t idx_len = go[0]->pl.prev_len < (size_t)go[0]->c->held.n ? go[0]->pl.prev_len
++                                                                                 : (size_t)go[0]->c->held.n;
 +            if (pl_find(&go[0]->pl, go[0]->c->held.v, (size_t)go[0]->c->held.n, go[0]->t, 6u, (size_t)cap_j,
 +                        pl_is_boundary, m->sv, &m_start) > 0 &&
-+                m_start < go[0]->pl.prev_len)
++                m_start < idx_len)
 +            {
-+              const size_t avail = go[0]->pl.prev_len - m_start;
++              const size_t avail = idx_len - m_start;
 +              const uint32_t take_pl = (uint32_t)(avail < (size_t)cap_j ? avail : (size_t)cap_j);
 +              if (take_pl >= 6u)
 +              {
-+                const uint32_t ov = pl_overlay_tree(tree_out, go[0]->c->held.v + m_start, take_pl);
++                const uint32_t ov = pl_overlay_tree(tree_out, go[0]->c->held.v + m_start, take_pl, max_nodes + 1u);
 +                if (ov >= 6u)
 +                {
 +                  go[0]->pl_start = m_start;
@@ -16325,7 +16666,7 @@ index 0006998..02d5220 100644
    }
    int cnt[MAX_LANES];
    char err[OSMOS_ERR] = "";
-@@ -133,7 +342,7 @@ int round_plan_lanes(Multi *m, Lane **go, int32_t (*dr)[OSMOS_MAX_BLOCK], float
+@@ -133,7 +360,7 @@ int round_plan_lanes(Multi *m, Lane **go, int32_t (*dr)[OSMOS_MAX_BLOCK], float
                              : draft_lane_cum_min_for((uint32_t)n, block, m->sv->whole, m->sv->resident_frac,
                                                       OSMOS_DRAFT_CUM_MIN);
    const float conf_min = cum_min < OSMOS_DRAFT_CONF_MIN ? cum_min : OSMOS_DRAFT_CONF_MIN;
@@ -16334,7 +16675,7 @@ index 0006998..02d5220 100644
    {
      if (osmos_kv_full(m->sv->e))
        return *need1_out = need1, n; /* drafting is optional: skip drafts on KV pressure, keep every lane alive */
-@@ -141,25 +350,35 @@ int round_plan_lanes(Multi *m, Lane **go, int32_t (*dr)[OSMOS_MAX_BLOCK], float
+@@ -141,25 +368,35 @@ int round_plan_lanes(Multi *m, Lane **go, int32_t (*dr)[OSMOS_MAX_BLOCK], float
      int k_ok[MAX_LANES] = {0};
      int32_t dr_ok[MAX_LANES][OSMOS_MAX_BLOCK];
      float cf_ok[MAX_LANES][OSMOS_MAX_BLOCK];
@@ -16378,7 +16719,7 @@ index 0006998..02d5220 100644
          }
        }
      int kept = 0;
-@@ -189,14 +408,14 @@ int round_plan_lanes(Multi *m, Lane **go, int32_t (*dr)[OSMOS_MAX_BLOCK], float
+@@ -189,14 +426,14 @@ int round_plan_lanes(Multi *m, Lane **go, int32_t (*dr)[OSMOS_MAX_BLOCK], float
      *need1_out = need1_kept;
      return m->fatal ? 0 : kept;
    }

@@ -132,9 +132,7 @@ class NotificationManager:
         }
 
         title, desc = profile_info.get(profile, (f"Profile: {profile}", ""))
-        message = desc
-        if power_info:
-            message += f"\n{power_info}"
+        message = f"{desc}\n{power_info}" if (desc and power_info) else (desc or power_info)
 
         # Prepend application name for clarity
         self.notify(f"{self.app_name}: {title}", message, "success", 4000)

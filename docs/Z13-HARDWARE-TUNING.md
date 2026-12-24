@@ -40,7 +40,7 @@ options amdgpu cwsr_enable=0
 vm.swappiness = 10
 ```
 
-With 80 GiB of active LLM weights + KV caches resident in 121.5 GiB unified memory, keeping `vm.swappiness=10` ensures active model pages stay pinned in RAM (`Swap = 0 B`) instead of getting prematurely paged out to NVMe.
+With ~83 GiB total resident (`~68–71 GiB` active LLM weights + `kv_q8` KV caches) in 121.5 GiB unified memory, keeping `vm.swappiness=10` ensures active model pages stay pinned in RAM (`Swap = 0 B`) instead of getting prematurely paged out to NVMe.
 
 For `systemd --user` ROCm and XDNA2 NPU services (`osmos-muse-glimmer.service`, `flm-decision.service`) to raise `LimitMEMLOCK=infinity` without `Operation not permitted`, `./scripts/install.sh --system` also installs:
 - `/etc/systemd/user.conf.d/99-memlock.conf` (`DefaultLimitMEMLOCK=infinity`)
@@ -76,7 +76,7 @@ Sleep/resume on Strix Halo with 65+ GiB of pinned ROCm GTT buffers + USB4/NHI + 
 | `emergency` | `28 / 32 / 45 W` | `power-saver` | Ultra-long battery life |
 | `battery` | `30 / 40 / 45 W` | `power-saver` | Light browsing / travel |
 | `efficient` | `35 / 45 / 50 W` | `power-saver` | Quiet coding on battery |
-| `quiet` / `silent` | Stock firmware | `balanced` | Firmware quiet curve |
+| `quiet` / `silent` | Stock firmware | `power-saver` | Firmware quiet curve |
 | `balanced` | `45 / 60 / 65 W` | `balanced` | Daily desktop work |
 | `performance` | `60 / 75 / 80 W` | `performance` | Default AC AI + coding |
 | `gaming` | `70 / 86 / 86 W` | `performance` | Sustained LLM prefill + vision |
@@ -104,6 +104,7 @@ z13ctl tdp --set 75 --pl2 90 --pl3 93
 z13ctl fancurve --set "48:4%,55:10%,60:16%,65:26%,70:44%,75:64%,80:84%,85:100%"
 z13ctl undervolt --set -25
 z13ctl profile --save-as ai-75w-uv25
+z13ctl profile --set ai-75w-uv25
 # Optional: set AC_PROFILE=ai-75w-uv25 in ~/.config/strix-halo/auto.conf so Command Center restores it on AC plug-in
 ```
 

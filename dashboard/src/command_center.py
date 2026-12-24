@@ -1798,7 +1798,7 @@ class DashboardWindow(QWidget):
                 self.stat_tdp._value_lbl.setText(f"{t['pl1_w']}/{t['pl2_w']}/{t['pl3_w']}W")
             else:
                 pk = f"prof_{self.power.current_profile}"
-                self.stat_tdp._value_lbl.setText(self._t(pk).split("\n")[0] if self.power.current_profile in self.PROFILE_CODES else self.power.current_profile.title())
+                self.stat_tdp._value_lbl.setText(self._t(pk).split("\n")[0] if self.power.current_profile in self.PROFILE_CODES else self.power.current_profile)
 
             if t["gtt_used_gib"] is not None and t["gtt_total_gib"]:
                 b = f" · {t['gpu_busy_pct']}%" if t["gpu_busy_pct"] is not None else ""
@@ -1960,7 +1960,7 @@ class CommandCenterApp(QSystemTrayIcon):
         self.menu.addSeparator()
 
         # --- 1. Hardware & Power (converged submenu, zero blocking I/O) ---
-        cur_prof_lbl = self._t(f"prof_{self.power.current_profile}").split("\n")[0] if self.power.current_profile in DashboardWindow.PROFILE_CODES else self.power.current_profile.title()
+        cur_prof_lbl = self._t(f"prof_{self.power.current_profile}").split("\n")[0] if self.power.current_profile in DashboardWindow.PROFILE_CODES else self.power.current_profile
         hw_menu = self.menu.addMenu(svg_icon("zap", ic_m, 14), f"{self._t('menu_hw_group')} ({cur_prof_lbl})")
 
         profiles_menu = hw_menu.addMenu(svg_icon("zap", ic_m, 14), self._t("menu_profiles"))
@@ -1973,6 +1973,16 @@ class CommandCenterApp(QSystemTrayIcon):
             a.triggered.connect(lambda _, c=code: self.dashboard._set_profile(c))
             profile_group.addAction(a)
             profiles_menu.addAction(a)
+        custom_profs = self.power.list_custom_profiles()
+        if custom_profs:
+            profiles_menu.addSeparator()
+            for cname in custom_profs:
+                a = QAction(f"★ {cname}", profiles_menu)
+                a.setCheckable(True)
+                a.setChecked(self.power.current_profile == cname)
+                a.triggered.connect(lambda _, c=cname: self.dashboard._set_profile(c))
+                profile_group.addAction(a)
+                profiles_menu.addAction(a)
         profiles_menu.setEnabled(power_available)
 
         uv_menu = hw_menu.addMenu(svg_icon("cpu", ic_m, 14), self._t("menu_uv"))
@@ -2269,6 +2279,7 @@ class CommandCenterApp(QSystemTrayIcon):
 
     def reload_config(self):
         self.config.load_config()
+        self.power._load_auto_config()
         self.setToolTip(self.config.get_app_name())
         self.dashboard.refresh_device_label()
         self.dashboard.update_ui_states()
@@ -2292,15 +2303,18 @@ class CommandCenterApp(QSystemTrayIcon):
             icon_name = "battery" if self.power.is_auto_enabled() and not batt.get("plugged") else "ac"
         if self.power.available and not self.power.is_auto_enabled():
             icon_name = {
+                "emergency": "profile-b",
+                "battery": "profile-b",
+                "efficient": "profile-b",
                 "quiet": "profile-b",
                 "balanced": "profile-b",
                 "performance": "profile-p",
                 "gaming": "profile-g",
                 "maximum": "profile-g",
-            }.get(self.power.current_profile, "profile-b")
+            }.get(self.power.current_profile, "profile-c")
 
-        label = {"battery": "B", "ac": "A", "profile-b": "B", "profile-p": "P", "profile-g": "G"}.get(icon_name, "Z")
-        color = {"profile-p": "#F43F5E", "profile-g": "#FB923C", "battery": "#38BDF8", "ac": "#34D399"}.get(icon_name, "#94A3B8")
+        label = {"battery": "B", "ac": "A", "profile-b": "B", "profile-p": "P", "profile-g": "G", "profile-c": "C"}.get(icon_name, "Z")
+        color = {"profile-p": "#F43F5E", "profile-g": "#FB923C", "profile-c": "#A855F7", "battery": "#38BDF8", "ac": "#34D399"}.get(icon_name, "#94A3B8")
         icon_key = (label, color)
         if icon_key == self._last_icon_key:
             return

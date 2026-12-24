@@ -1,6 +1,6 @@
 {
   "pack": "muse-glimmer-1.5",
-  "title": "Meta Muse-Glimmer-1.5-30B (libosmos W4A8 FQ4 + DFlash-2 + ViT-G/14, 1M context)",
+  "title": "Meta Muse-Glimmer-1.5-30B (libosmos W4A8 FQ4 + Q8_0 Global KV + EMA-Gated 15<->31 Hybrid Tree DFlash-2 + ViT-G/14, 1M context)",
   "served_name": "glimmer_1_5",
   "model": "/path/to/models/muse-glimmer-1.5-osmos/Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf",
   "drafter": "/path/to/models/muse-glimmer-1.5-osmos/dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf",
@@ -12,9 +12,10 @@
   "kv_tokens": 1048576,
   "max_tokens": 2048,
   "max_body_mb": 64,
-  "kv_q8": false,
+  "kv_q8": true,
   "ignore_fields": ["*"],
   "slots": {
+    "dir": "slots",
     "cap": 16,
     "gb": 64,
     "ram_gb": 12,

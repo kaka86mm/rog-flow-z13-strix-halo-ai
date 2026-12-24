@@ -114,20 +114,64 @@ class TestPowerControllerBatteryGuard(unittest.TestCase):
     def test_custom_z13ctl_ac_profile_preserved_and_applied(self):
         n = DummyNotifier()
         with tempfile.TemporaryDirectory() as td:
-            cfg = Path(td) / "auto.conf"
-            cfg.write_text("AUTO_SWITCH=1\nAC_PROFILE=ai-75w-uv25\nBATTERY_PROFILE=quiet\n", encoding="utf-8")
+            root = Path(td)
+            cfg = root / "auto.conf"
+            prof_cache = root / "tray-profile.conf"
+            state_file = root / "state.json"
+            cfg.write_text(
+                'AUTO_SWITCH=1\nAC_PROFILE="ai-75w-uv25" # tuned\nBATTERY_PROFILE=quiet\n',
+                encoding="utf-8",
+            )
+            state_file.write_text(
+                '{"profile":"ai-75w-uv25","custom_profiles":{"ai-75w-uv25":{"tdp":{"pl1_spl":75,"pl2_sppt":90,"fppt":93},"undervolt":{"cpu_co":-25}}}}\n',
+                encoding="utf-8",
+            )
             with mock.patch("modules.power_controller._AUTO_CONFIG_FILE", cfg), \
-                 mock.patch.object(PowerController, "check_available", return_value=True), \
-                 mock.patch.object(PowerController, "_read_current_profile", return_value="balanced"):
+                 mock.patch("modules.power_controller._PROFILE_CACHE_FILE", prof_cache), \
+                 mock.patch("modules.power_controller._Z13CTL_STATE_FILE", state_file), \
+                 mock.patch.object(PowerController, "check_available", return_value=True):
                 pc = PowerController(n)
                 self.assertEqual(pc._ac_profile, "ai-75w-uv25")
+                self.assertEqual(pc.current_profile, "ai-75w-uv25")
+                self.assertIn("ai-75w-uv25", pc.list_custom_profiles())
+
+                # Verify PPD runs BEFORE z13ctl profile --set for custom profiles
+                call_order = []
                 ok_res = mock.MagicMock(returncode=0, stdout="Profile set", stderr="")
-                with mock.patch.object(pc, "_run_z13ctl", return_value=ok_res) as m_z13, \
-                     mock.patch.object(pc, "_apply_platform_profile") as m_ppd:
+                def fake_ppd(prof, target=None):
+                    call_order.append(("ppd", prof, target))
+                    return True
+                def fake_z13(cmd, timeout=20):
+                    call_order.append(("z13", cmd))
+                    return ok_res
+                with mock.patch.object(pc, "_apply_platform_profile", side_effect=fake_ppd), \
+                     mock.patch.object(pc, "_run_z13ctl", side_effect=fake_z13):
                     self.assertTrue(pc.set_profile("ai-75w-uv25"))
-                    # Custom profile must call `z13ctl profile --set ai-75w-uv25` only, without clobbering TDP
-                    m_z13.assert_called_once_with(["z13ctl", "profile", "--set", "ai-75w-uv25"], timeout=20)
-                    m_ppd.assert_called_once_with("ai-75w-uv25")
+                self.assertEqual(call_order, [
+                    ("ppd", "ai-75w-uv25", "performance"),
+                    ("z13", ["z13ctl", "profile", "--set", "ai-75w-uv25"]),
+                ])
+                self.assertEqual(prof_cache.read_text(encoding="utf-8").strip(), "ai-75w-uv25")
+
+                # Verify quiet maps to power-saver (not balanced!)
+                call_order.clear()
+                with mock.patch.object(pc, "_apply_platform_profile", side_effect=fake_ppd), \
+                     mock.patch.object(pc, "_run_z13ctl", side_effect=fake_z13):
+                    self.assertTrue(pc.set_profile("quiet"))
+                self.assertEqual(call_order[0], ("z13", ["z13ctl", "profile", "--set", "quiet"]))
+                self.assertEqual(call_order[1], ("ppd", "quiet", None))
+                from modules.power_controller import _PPD_TARGETS
+                self.assertEqual(_PPD_TARGETS["quiet"], "power-saver")
+
+                # Verify custom profile with pl1=75 reads back as "custom" (not "performance")
+                state_file.write_text('{"profile":"custom"}\n', encoding="utf-8")
+                with mock.patch("modules.power_controller._read_int", side_effect=[75, 90, 93]):
+                    self.assertEqual(pc._read_current_profile(), "custom")
+
+                # Verify stock firmware "performance" with pl1=70 stays "performance" (not "gaming")
+                state_file.write_text('{"profile":"performance"}\n', encoding="utf-8")
+                with mock.patch("modules.power_controller._read_int", side_effect=[70, 86, 86]):
+                    self.assertEqual(pc._read_current_profile(), "performance")
 
 
 class TestOptionalServicesHiddenWhenUninstalled(unittest.TestCase):

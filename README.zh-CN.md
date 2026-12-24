@@ -5,14 +5,14 @@
 专为 **华硕 ROG Flow Z13 (GZ302EA — AMD Ryzen AI Max+ 395 / Radeon 8060S `gfx1151` 40 CU / XDNA2 NPU / 128 GiB LPDDR5X-8000)** 打造的完整开源工程套件，包含：
 1. **Flow Z13 全套 Linux 硬件与电源/内存优化配置**（内核启动项、amdgpu initramfs、`memlock` 无限制配置、S0i3 深度睡眠 + 5 分钟休眠、防误唤醒 udev、休眠前安全释放 GPU/NPU 守卫、60/180Hz 自动切换、TDP/降压 CLI）
 2. **NPU + GPU 异构本地 AI 全家桶与智能网关 `z13-router` v2.6.1**（Jev NPU 80ms 四维路由含思考升级/可选 NSFW 分流/解耦高危护栏 × Qwen4-35B-A3B 快车道 × Muse Glimmer 1.5 30B 1M 上下文深车道 + 毫秒级可抢占影子预热、双后端 OpenAI 全协议归一、独立 `.env` 自动加载与局域网白名单支持）
-3. **`libosmos v0.37.0` gfx1151 专项算子、EMA 门控 `15↔31` 节点混合分支树与原生 Meta INT4 补丁集**（完整保留上游 `v0.34–v0.37` 的 **`v0.36.1` 27.9× W4A8 KLD 精度修复（`gs=32`、`mean_KLD=0.000402`）**、**4096-tok 高清视觉 OCR** + PNG Alpha/Lanczos-3/EXIF、4 级 128K+ 预填充与零额外显存 W4A8 草稿模型，并叠加全核 0 溢出无损 `gs=32` `RM=2` W4A8 WMMA + 跨奇偶 VOPD `v_dual_fmac_f32` + `mg_qk_rope_kv_split4`（实测冷预填充 **`506–539 tok/s`**，`+7.4–11.5%`）、融合 `gs=32` Attention-to-FQ4、ViT-G/14 `Q4_1`/`Q8_0` 多核重排与全链融合、`Prompt Lookup` + **降序概率 CDF 耦合采样 + 自适应 `DraftBackoff` + EMA 门控 `15↔31` 节点代价感知分支树（零额外显存，贪心 31 节点 `80.6 tok/s` `+7.5%` / 采样 `90.1 tok/s` `6.13×`）+ Hybrid Prompt Lookup × DFlash-2 混合树叠加 + 动态 164K 会话短名单**、**4 分片并行交错直读 Meta 原版 INT4 Safetensors 与二进制 Tokenizer 缓存**、2048-tok 零拷贝回滚与 `WAIT_MS=50ms` 快速中止）
+3. **`libosmos v0.37.0` gfx1151 专项算子、EMA 门控 `15↔31` 节点混合分支树与原生 Meta INT4 补丁集**（完整保留上游 `v0.34–v0.37` 的 **`v0.36.1` 27.9× W4A8 KLD 精度修复（`gs=32`、`mean_KLD=0.000402`）**、**4096-tok 高清视觉 OCR** + PNG Alpha/Lanczos-3/EXIF、4 级 128K+ 预填充与零额外显存 W4A8 草稿模型，并叠加全核 0 溢出无损 `gs=32` `RM=2` W4A8 WMMA + 跨奇偶 VOPD `v_dual_fmac_f32` + `mg_qk_rope_kv_split4`（60W 冷预填充 `506–539 tok/s`，**`kv_q8: true` + `75/90/93W` + `CO -25` 达 `557.0 tok/s`**）、融合 `gs=32` Attention-to-FQ4、ViT-G/14 `Q4_1`/`Q8_0` 多核重排与全链融合、`Prompt Lookup` + **降序概率 CDF 耦合采样 + 自适应 `DraftBackoff` + EMA 门控 `15↔31` 节点代价感知分支树（零额外显存，贪心 31 节点 `80.6 tok/s` `+7.5%` / 采样 `90.1 tok/s` `6.13×`）+ Hybrid Prompt Lookup × DFlash-2 混合树叠加 + 动态 164K 会话短名单**、**4 分片并行交错直读 Meta 原版 INT4 Safetensors 与二进制 Tokenizer 缓存**、2048-tok 零拷贝回滚与 `WAIT_MS=50ms` 快速中止）
 4. **Strix Halo Command Center v8.8.3 桌面控制中心**（PyQt6 托盘 + `--show` 直启模式 + 明暗自适应 + 中英文实时切换 + 可选运维工具未安装自动隐藏 + 网关/模型监控与独立电池 AI 守卫）
 
 ---
 
 ## 整体架构
 
-与其在 128G 统一内存里只跑单个大模型、或者让两个 GPU 模型互相抢 225 GB/s 内存总线，本方案让 **3 个能力互补的模型同驻内存（实测总占 `~80 / 121.5 GiB`，剩余 `40 GiB`，`Swap = 0 B`）**，通过统一的 OpenAI 兼容入口 `http://127.0.0.1:8082/v1` 对外服务：
+与其在 128G 统一内存里只跑单个大模型、或者让两个 GPU 模型互相抢 225 GB/s 内存总线，本方案让 **3 个能力互补的模型同驻内存（开启 `kv_q8: true` 实测总占 `~83 / 121.5 GiB`，剩余 `~37 GiB`，`Swap = 0 B`）**，通过统一的 OpenAI 兼容入口 `http://127.0.0.1:8082/v1` 对外服务：
 
 ```mermaid
 flowchart LR
@@ -44,7 +44,7 @@ flowchart LR
 | **Muse Glimmer 1.5 (`:8081`) 单流解码** | **`48.0–90.1 tok/s`** | **EMA 门控 `15↔31` 节点代价感知分支树** + **Hybrid Prompt Lookup × DFlash-2 混合树**（零额外显存）+ 降序概率 CDF 耦合 + 动态 164K 短名单（`code_greedy kv_q8` `48.0 tok/s` @75W 降压，`code_sampled T=1.0` `59.0 tok/s`，`code_edit` `165–171 tok/s`，`structured_json` `183.1 tok/s`，`test_mg_dflash_gpu` 31 节点贪心 `80.6` / 采样 `90.1 tok/s`，全路 0-ULP 逐 bit 一致） |
 | **Muse Glimmer 1.5 (`:8081`) 四路并发** | **`122.8–135.8 tok/s`** | `osmos-serve` `S=4` 批处理（`gs=32` W4A8 FQ4，原生 Meta INT4 `135.84` vs GGUF `122.8`，0-ULP 贪心一致） |
 | **Muse Glimmer 1.5 (`:8081`) 冷预填充** | **`506–557 tok/s`** | 无损 `gs=32` **`RM=2` WMMA + 跨奇偶 VOPD FMA**（60W 默认 `506–539 tok/s`；**`kv_q8: true` + `75/90/93W` + `CO -25`** 13.2K 冷预填充 **`557.0 tok/s` / `23.70 s`**，`fq4.o` 全 25 核 `SCR=0`） |
-| **Muse Global `Q4_1` / `Q8_0` 注意力 (`@64K`)** | **`2.91×` 解码 / `+30.8%` 预填充** | `v_pk_fma_f16` `Q4_1` + 显式隔离 `mg16` `Q8_0` + 4 级 `128→512→2K→4K` 1M 分块（1M 基础总占 `18.41 GiB`） |
+| **Muse Global `Q4_1` / `Q8_0` 注意力 (`@64K`)** | **`2.91×` 解码 / `+30.8%` 预填充** | `v_pk_fma_f16` `Q4_1` + 显式隔离 `mg16` `Q8_0` + 4 级 `128→1K→4K→8K` 1M 分块（`Q4_1` 基础总占 `18.41 GiB`） |
 | **Muse ViT-G/14 视觉编码 (`448×448`)** | **`648–814 ms` 加载 · `300 ms` 编码** | 最高 **4096 tok/图** OCR + PNG Alpha + Lanczos-3 + EXIF + 全链融合视觉管线（0-ULP 一致，`0 B` 泄漏） |
 | **Muse 混推最大 ITL 抖动** | **`7,270 ms → 567 ms`** | 降幅 **`12.8×`**，中位 ITL `81.8 ms`，纯预填充 0 回归 |
 | **Muse 并发换出槽位命中（5.3K tok）** | **`174–280 ms` vs `8.9 s`** | **`32–51×` 提速**（2048-tok 零拷贝回滚 + 非破坏 `slots_read_stream` + 4 路 64-bit `fast_hash64`） |

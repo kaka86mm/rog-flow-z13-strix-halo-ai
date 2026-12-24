@@ -60,6 +60,7 @@ Presets (asus-armoury PL1/PL2/PL3 + PPD):
 
 Direct z13ctl shortcuts:
   status              Full APU/TDP/UV/GPU/Power telemetry
+  profile [...]       e.g. pwrcfg profile --list / pwrcfg profile --set ai-75w-uv25
   tdp [...]           e.g. pwrcfg tdp --set 55 --pl2 70 --pl3 80
   uv|undervolt [...]  e.g. pwrcfg uv --set -25 / pwrcfg uv --reset
   fan|fancurve [...]  e.g. pwrcfg fan --get / pwrcfg fan --reset
@@ -73,7 +74,7 @@ case "${1:-status}" in
     emergency)        apply_preset quiet       28 32 45 power-saver ;;
     battery)          apply_preset quiet       30 40 45 power-saver ;;
     efficient)        apply_preset quiet       35 45 50 power-saver ;;
-    silent|quiet)     z13ctl profile --set quiet; set_ppd balanced ;;
+    silent|quiet)     z13ctl profile --set quiet; set_ppd power-saver ;;
     balanced)         apply_preset balanced    45 60 65 balanced ;;
     performance|turbo) apply_preset performance 60 75 80 performance ;;
     gaming)           apply_preset performance 70 86 86 performance ;;
@@ -128,6 +129,7 @@ case "${1:-status}" in
             apply_preset quiet 35 45 50 power-saver
         fi
         ;;
+    profile)    shift; z13ctl profile "$@" ;;
     tdp)        shift; z13ctl tdp "$@" ;;
     uv|undervolt) shift; z13ctl undervolt "$@" ;;
     fan|fancurve) shift; z13ctl fancurve "$@" ;;

@@ -1,3 +1,4 @@
+import json
 import re
 import shutil
 import subprocess
@@ -22,14 +23,15 @@ POWER_PROFILES = {
 
 _AUTO_CONFIG_FILE = Path.home() / ".config" / "strix-halo" / "auto.conf"
 _PROFILE_CACHE_FILE = Path.home() / ".config" / "strix-halo" / "tray-profile.conf"
-_CUSTOM_PROFILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$")
+_Z13CTL_STATE_FILE = Path.home() / ".local" / "state" / "z13ctl" / "state.json"
+_CUSTOM_PROFILE_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 
 # Tray profile -> power-profiles-daemon profile (amd_pstate EPP control).
 _PPD_TARGETS = {
     "emergency": "power-saver",
     "battery": "power-saver",
     "efficient": "power-saver",
-    "quiet": "balanced",
+    "quiet": "power-saver",
     "balanced": "balanced",
     "performance": "performance",
     "gaming": "performance",
@@ -167,9 +169,51 @@ class PowerController:
             )
         return detail
 
+    def _read_z13ctl_state(self):
+        try:
+            if _Z13CTL_STATE_FILE.exists():
+                data = json.loads(_Z13CTL_STATE_FILE.read_text(encoding="utf-8"))
+                return data if isinstance(data, dict) else {}
+        except Exception:
+            pass
+        return {}
+
+    def list_custom_profiles(self):
+        """Return sorted saved/configured custom z13ctl profile names (zero-subprocess)."""
+        names = set()
+        state = self._read_z13ctl_state()
+        cprofs = state.get("custom_profiles")
+        if isinstance(cprofs, dict):
+            for k in cprofs:
+                if k != "custom" and _CUSTOM_PROFILE_RE.fullmatch(str(k)):
+                    names.add(str(k))
+        for cand in (self._ac_profile, self._battery_profile, self.current_profile):
+            if cand and cand not in POWER_PROFILES and cand != "custom" and _CUSTOM_PROFILE_RE.fullmatch(cand):
+                names.add(cand)
+        return sorted(names)
+
     def _read_current_profile(self):
-        # Prefer live hardware sysfs state over cached tray file so external pwrcfg/z13ctl/key switches reflect immediately
+        # Prefer zero-subprocess z13ctl state.json + live sysfs so named custom profiles & stock firmware modes stay accurate
         pl1 = _read_int(_ARMOURY_DIR / "ppt_pl1_spl" / "current_value")
+        pl2 = _read_int(_ARMOURY_DIR / "ppt_pl2_sppt" / "current_value")
+        pl3 = _read_int(_ARMOURY_DIR / "ppt_pl3_fppt" / "current_value")
+        state = self._read_z13ctl_state()
+        zprof = state.get("profile")
+        if isinstance(zprof, str) and zprof:
+            if zprof in ("quiet", "balanced", "performance"):
+                return zprof
+            if zprof != "custom" and _CUSTOM_PROFILE_RE.fullmatch(zprof):
+                return zprof
+            if zprof == "custom":
+                if pl1 is not None and pl2 is not None and pl3 is not None:
+                    for name, spec in POWER_PROFILES.items():
+                        if spec["tdp"] == (pl1, pl2, pl3):
+                            return name
+                if pl1 is not None:
+                    for name, spec in POWER_PROFILES.items():
+                        if spec["tdp"] and spec["tdp"][0] == pl1:
+                            return name
+                return "custom"
         if pl1 is not None:
             for name, spec in POWER_PROFILES.items():
                 if spec["tdp"] and spec["tdp"][0] == pl1:
@@ -180,7 +224,7 @@ class PowerController:
         try:
             if _PROFILE_CACHE_FILE.exists():
                 val = _PROFILE_CACHE_FILE.read_text().strip()
-                if val in POWER_PROFILES:
+                if val in POWER_PROFILES or _CUSTOM_PROFILE_RE.fullmatch(val):
                     return val
         except Exception:
             pass
@@ -264,15 +308,20 @@ class PowerController:
                     if not line or line.startswith("#") or "=" not in line:
                         continue
                     k, v = line.split("=", 1)
-                    k, v = k.strip(), v.strip()
+                    k = k.strip()
+                    v = v.split("#", 1)[0].strip().strip('"').strip("'")
                     if k == "AUTO_SWITCH":
-                        self._auto_enabled = v in ("1", "true", "yes")
+                        self._auto_enabled = v.lower() in ("1", "true", "yes")
                     elif k == "AUTO_STOP_LLM":
-                        self._auto_stop_llm = v in ("1", "true", "yes")
-                    elif k == "AC_PROFILE" and (v in POWER_PROFILES or _CUSTOM_PROFILE_RE.fullmatch(v)):
-                        self._ac_profile = v
-                    elif k == "BATTERY_PROFILE" and (v in POWER_PROFILES or _CUSTOM_PROFILE_RE.fullmatch(v)):
-                        self._battery_profile = v
+                        self._auto_stop_llm = v.lower() in ("1", "true", "yes")
+                    elif k == "AC_PROFILE":
+                        vl = v.lower()
+                        if vl in POWER_PROFILES or _CUSTOM_PROFILE_RE.fullmatch(vl):
+                            self._ac_profile = vl
+                    elif k == "BATTERY_PROFILE":
+                        vl = v.lower()
+                        if vl in POWER_PROFILES or _CUSTOM_PROFILE_RE.fullmatch(vl):
+                            self._battery_profile = vl
                     elif k == "BATTERY_REFRESH":
                         try:
                             self._battery_refresh = int(v)
@@ -421,8 +470,22 @@ class PowerController:
             return tdp
         return (45, 60, 65)
 
-    def _apply_platform_profile(self, profile):
-        target = _PPD_TARGETS.get(profile)
+    def _infer_custom_ppd(self, profile):
+        state = self._read_z13ctl_state()
+        cprofs = state.get("custom_profiles")
+        if isinstance(cprofs, dict) and isinstance(cprofs.get(profile), dict):
+            tdp = cprofs[profile].get("tdp") or {}
+            pl1 = tdp.get("pl1_spl")
+            if isinstance(pl1, (int, float)) and pl1 > 0:
+                if pl1 <= 35:
+                    return "power-saver"
+                if pl1 <= 55:
+                    return "balanced"
+                return "performance"
+        return "power-saver" if profile == self._battery_profile else "performance"
+
+    def _apply_platform_profile(self, profile, target=None):
+        target = target or _PPD_TARGETS.get(profile)
         if not target or not shutil.which("powerprofilesctl"):
             return False
         for cmd in (
@@ -440,46 +503,65 @@ class PowerController:
     def set_profile(self, profile):
         if not self.available:
             return self._notify_unavailable("Profile changes")
-        try:
-            spec = POWER_PROFILES.get(profile)
-            z13_profile = spec["z13ctl_profile"] if spec else profile
-
-            result = self._run_z13ctl(["z13ctl", "profile", "--set", z13_profile], timeout=20)
-            if not result or result.returncode != 0:
-                self.notifier.notify_error("Profile Switch", self._result_error(result))
-                return False
-
-            # Apply PPD/platform_profile BEFORE custom TDP so firmware does not reset PPT limits/fan curves
-            self._apply_platform_profile(profile)
-
-            detail = result.stdout.strip()
-            if spec and spec["tdp"] is not None:
-                pl1, pl2, pl3 = spec["tdp"]
-                tdp_cmd = [
-                    "z13ctl", "tdp",
-                    "--set", str(pl1),
-                    "--pl2", str(pl2),
-                    "--pl3", str(pl3),
-                ]
-                if spec.get("force") or pl1 > 75:
-                    tdp_cmd.append("--force")
-                tdp_res = self._run_z13ctl(tdp_cmd, timeout=20)
-                if tdp_res and tdp_res.returncode == 0:
-                    detail = f"PL1 {pl1}W / PL2 {pl2}W / PL3 {pl3}W"
-                else:
-                    self.notifier.notify_error("TDP Limit", self._result_error(tdp_res))
-
-            self.current_profile = profile
+        with self._lock:
             try:
-                _PROFILE_CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
-                _PROFILE_CACHE_FILE.write_text(profile + "\n")
-            except Exception:
-                pass
-            self.notifier.notify_profile_change(profile, detail)
-            return True
-        except Exception as e:
-            self.notifier.notify_error("Profile Switch", str(e))
-            return False
+                spec = POWER_PROFILES.get(profile)
+                z13_profile = spec["z13ctl_profile"] if spec else profile
+
+                if spec is None:
+                    # For custom z13ctl profiles, set PPD BEFORE `z13ctl profile --set` so asus-wmi
+                    # does not reset the custom fan curve / TDP immediately afterward.
+                    self._apply_platform_profile(profile, target=self._infer_custom_ppd(profile))
+                    result = self._run_z13ctl(["z13ctl", "profile", "--set", z13_profile], timeout=20)
+                    if not result or result.returncode != 0:
+                        self.notifier.notify_error("Profile Switch", self._result_error(result))
+                        return False
+                    detail = result.stdout.strip()
+                    cprof = (self._read_z13ctl_state().get("custom_profiles") or {}).get(profile)
+                    if isinstance(cprof, dict):
+                        tdp = cprof.get("tdp") or {}
+                        uv = (cprof.get("undervolt") or {}).get("cpu_co")
+                        if tdp.get("pl1_spl"):
+                            detail = f"PL1 {tdp['pl1_spl']}W / PL2 {tdp.get('pl2_sppt', '?')}W / PL3 {tdp.get('fppt', '?')}W"
+                            if isinstance(uv, int) and uv != 0:
+                                detail += f" · CO {uv}"
+                else:
+                    result = self._run_z13ctl(["z13ctl", "profile", "--set", z13_profile], timeout=20)
+                    if not result or result.returncode != 0:
+                        self.notifier.notify_error("Profile Switch", self._result_error(result))
+                        return False
+
+                    # Apply PPD/platform_profile BEFORE custom TDP so firmware does not reset PPT limits/fan curves
+                    self._apply_platform_profile(profile)
+
+                    detail = result.stdout.strip()
+                    if spec["tdp"] is not None:
+                        pl1, pl2, pl3 = spec["tdp"]
+                        tdp_cmd = [
+                            "z13ctl", "tdp",
+                            "--set", str(pl1),
+                            "--pl2", str(pl2),
+                            "--pl3", str(pl3),
+                        ]
+                        if spec.get("force") or pl1 > 75:
+                            tdp_cmd.append("--force")
+                        tdp_res = self._run_z13ctl(tdp_cmd, timeout=20)
+                        if tdp_res and tdp_res.returncode == 0:
+                            detail = f"PL1 {pl1}W / PL2 {pl2}W / PL3 {pl3}W"
+                        else:
+                            self.notifier.notify_error("TDP Limit", self._result_error(tdp_res))
+
+                self.current_profile = profile
+                try:
+                    _PROFILE_CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
+                    _PROFILE_CACHE_FILE.write_text(profile + "\n")
+                except Exception:
+                    pass
+                self.notifier.notify_profile_change(profile, detail)
+                return True
+            except Exception as e:
+                self.notifier.notify_error("Profile Switch", str(e))
+                return False
 
     def get_undervolt(self):
         if not self.available:

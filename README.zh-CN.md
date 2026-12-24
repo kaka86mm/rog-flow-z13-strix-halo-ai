@@ -5,7 +5,7 @@
 专为 **华硕 ROG Flow Z13 (GZ302EA — AMD Ryzen AI Max+ 395 / Radeon 8060S `gfx1151` 40 CU / XDNA2 NPU / 128 GiB LPDDR5X-8000)** 打造的完整开源工程套件，包含：
 1. **Flow Z13 全套 Linux 硬件与电源/内存优化配置**（内核启动项、amdgpu initramfs、`memlock` 无限制配置、S0i3 深度睡眠 + 5 分钟休眠、防误唤醒 udev、休眠前安全释放 GPU/NPU 守卫、60/180Hz 自动切换、TDP/降压 CLI）
 2. **NPU + GPU 异构本地 AI 全家桶与智能网关 `z13-router` v2.6.1**（Jev NPU 80ms 四维路由含思考升级/可选 NSFW 分流/解耦高危护栏 × Qwen4-35B-A3B 快车道 × Muse Glimmer 1.5 30B 1M 上下文深车道 + 毫秒级可抢占影子预热、双后端 OpenAI 全协议归一、独立 `.env` 自动加载与局域网白名单支持）
-3. **`libosmos v0.37.0` gfx1151 专项算子、15 节点分支树与原生 Meta INT4 补丁集**（完整保留上游 `v0.34–v0.37` 的 **`v0.36.1` 27.9× W4A8 KLD 精度修复（`gs=32`、`mean_KLD=0.000402`）**、**4096-tok 高清视觉 OCR** + PNG Alpha/Lanczos-3/EXIF、4 级 128K+ 预填充与零额外显存 W4A8 草稿模型，并叠加全核 0 溢出 W4A8 WMMA、融合 `gs=32` Attention-to-FQ4、ViT-G/14 `Q4_1`/`Q8_0` 多核重排与全链融合、`Prompt Lookup` + **降序概率 CDF 耦合采样 + 自适应 `DraftBackoff` + 15 节点分支树 DFlash-2 验证（最高 `89.5 tok/s`, `6.16×`）+ 动态 164K 会话短名单**、**4 分片并行交错直读 Meta 原版 INT4 Safetensors 与二进制 Tokenizer 缓存**、2048-tok 零拷贝回滚与 `WAIT_MS=50ms` 快速中止）
+3. **`libosmos v0.37.0` gfx1151 专项算子、15 节点分支树与原生 Meta INT4 补丁集**（完整保留上游 `v0.34–v0.37` 的 **`v0.36.1` 27.9× W4A8 KLD 精度修复（`gs=32`、`mean_KLD=0.000402`）**、**4096-tok 高清视觉 OCR** + PNG Alpha/Lanczos-3/EXIF、4 级 128K+ 预填充与零额外显存 W4A8 草稿模型，并叠加全核 0 溢出无损 `gs=32` `RM=2` W4A8 WMMA + 跨奇偶 VOPD `v_dual_fmac_f32` + `mg_qk_rope_kv_split4`（实测冷预填充 **`506–539 tok/s`**，`+7.4–11.5%`）、融合 `gs=32` Attention-to-FQ4、ViT-G/14 `Q4_1`/`Q8_0` 多核重排与全链融合、`Prompt Lookup` + **降序概率 CDF 耦合采样 + 自适应 `DraftBackoff` + 15 节点分支树 DFlash-2 验证（最高 `89.9 tok/s`, `6.16×`）+ 动态 164K 会话短名单**、**4 分片并行交错直读 Meta 原版 INT4 Safetensors 与二进制 Tokenizer 缓存**、2048-tok 零拷贝回滚与 `WAIT_MS=50ms` 快速中止）
 4. **Strix Halo Command Center v8.8.3 桌面控制中心**（PyQt6 托盘 + `--show` 直启模式 + 明暗自适应 + 中英文实时切换 + 可选运维工具未安装自动隐藏 + 网关/模型监控与独立电池 AI 守卫）
 
 ---
@@ -40,10 +40,10 @@ flowchart LR
 
 | 指标 | 真机实测 | 说明 |
 |---|---:|---|
-| **Muse Glimmer 1.5 (`:8081`) 原生 Meta INT4** | **`5.96 s` 冷启 · `24.9 GiB`** | `libosmos v0.37.0`：4 分片并行直读 Meta `fractional_q4` + **`27.9×` W4A8 KLD 修复**（`mean_KLD=0.000402`, `gs=32`）+ 4096-tok OCR（`kv_tokens=1M`，100% 兼容 GGUF） |
-| **Muse Glimmer 1.5 (`:8081`) 单流解码** | **`41.8–89.5 tok/s`** | **15 节点分支树 DFlash-2** + 降序概率 CDF 耦合 + 动态 164K Tile 短名单 + Prompt Lookup（`code_sampled T=1.0` `41.8 tok/s` **`+14.2%`**，`code_edit` `161.2 tok/s` **`+20.3%`**，`test_mg_dflash_gpu` `89.3` INT4 / `89.5 tok/s` GGUF `6.16×`，全路 0-ULP 逐 bit 一致） |
-| **Muse Glimmer 1.5 (`:8081`) 四路并发** | **`122.8–133.1 tok/s`** | `osmos-serve` `S=4` 批处理（`gs=32` W4A8 FQ4，原生 Meta INT4 `133.1` vs GGUF `122.8`，0-ULP 贪心一致） |
-| **Muse Glimmer 1.5 (`:8081`) 冷预填充** | **`470–492 tok/s`** | `OSMOS_MG_FAST_PREFILL=1` + `v0.36.1` `gs=32` 高精度（`13.2K` 冷预填充 `470 tok/s`，缓存命中 TTFT **`259 ms`**，`fq4.o` 全核 0 溢出） |
+| **Muse Glimmer 1.5 (`:8081`) 原生 Meta INT4** | **`5.48 s` 冷启 · `24.9 GiB`** | `libosmos v0.37.0`：4 分片并行直读 Meta `fractional_q4` + **`27.9×` W4A8 KLD 修复**（`mean_KLD=0.000402`, `gs=32`）+ 4096-tok OCR（`kv_tokens=1M`，100% 兼容 GGUF） |
+| **Muse Glimmer 1.5 (`:8081`) 单流解码** | **`46.2–89.9 tok/s`** | **15 节点分支树 DFlash-2** + 降序概率 CDF 耦合 + 动态 164K Tile 短名单 + Prompt Lookup（`code_sampled T=1.0` `54.4 tok/s`，`code_edit` `165.0 tok/s` 总时 `6.78 s`，`test_mg_dflash_gpu` `89.9` INT4 / `89.5 tok/s` GGUF，全路 0-ULP 逐 bit 一致） |
+| **Muse Glimmer 1.5 (`:8081`) 四路并发** | **`122.8–135.8 tok/s`** | `osmos-serve` `S=4` 批处理（`gs=32` W4A8 FQ4，原生 Meta INT4 `135.84` vs GGUF `122.8`，0-ULP 贪心一致） |
+| **Muse Glimmer 1.5 (`:8081`) 冷预填充** | **`506–539 tok/s`** | 无损 `gs=32` **`RM=2` WMMA + 跨奇偶 VOPD FMA**（`13.2K` 冷预填充 `505.6` / 引擎 `506.7 tok/s`，`2K` `528.8` / 引擎 `539.4`，缓存命中 TTFT **`249.6 ms`**，`fq4.o` 全 25 核 `SCR=0`） |
 | **Muse Global `Q4_1` / `Q8_0` 注意力 (`@64K`)** | **`2.91×` 解码 / `+30.8%` 预填充** | `v_pk_fma_f16` `Q4_1` + 显式隔离 `mg16` `Q8_0` + 4 级 `128→512→2K→4K` 1M 分块（1M 基础总占 `18.41 GiB`） |
 | **Muse ViT-G/14 视觉编码 (`448×448`)** | **`648–814 ms` 加载 · `300 ms` 编码** | 最高 **4096 tok/图** OCR + PNG Alpha + Lanczos-3 + EXIF + 全链融合视觉管线（0-ULP 一致，`0 B` 泄漏） |
 | **Muse 混推最大 ITL 抖动** | **`7,270 ms → 567 ms`** | 降幅 **`12.8×`**，中位 ITL `81.8 ms`，纯预填充 0 回归 |

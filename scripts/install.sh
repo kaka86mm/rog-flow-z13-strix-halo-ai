@@ -241,8 +241,8 @@ PY
   command -v docker >/dev/null 2>&1 || missing+=("docker (for gufo Qwen4-35B-A3B)")
   command -v flm    >/dev/null 2>&1 || missing+=("flm / FastFlowLM (for XDNA2 NPU Jev)")
   command -v z13ctl >/dev/null 2>&1 || missing+=("z13ctl (optional, for pwrcfg & ASUS hardware control)")
-  if [[ ! -x "$OPS_DIR/libosmos/osmos-0.33.0/bin/osmos-api" || ! -x "$OPS_DIR/libosmos/osmos-0.33.0/bin/osmos-serve" ]]; then
-    missing+=("libosmos binaries (osmos-api & osmos-serve) at $OPS_DIR/libosmos/osmos-0.33.0/bin/")
+  if [[ ! -x "$OPS_DIR/libosmos/osmos-0.37.0/bin/osmos-api" || ! -x "$OPS_DIR/libosmos/osmos-0.37.0/bin/osmos-serve" ]]; then
+    missing+=("libosmos binaries (osmos-api & osmos-serve) at $OPS_DIR/libosmos/osmos-0.37.0/bin/")
   fi
   if [[ ${#missing[@]} -gt 0 ]]; then
     echo "    Optional/external runtimes not yet detected:"

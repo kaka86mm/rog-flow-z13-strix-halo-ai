@@ -1,6 +1,10 @@
-# `libosmos v0.33.0` gfx1151 (RDNA 3.5) Muse Glimmer 1.5 Optimization Patch Notes
+# `libosmos v0.37.0` gfx1151 (RDNA 3.5) Muse Glimmer 1.5 Optimization Patch Notes
 
-`patches/libosmos-0.33.0-gfx1151-muse-glimmer.patch` is a clean unified diff against upstream `libosmos v0.33.0` targeting **Meta Muse Glimmer 1.5 (30B Dense hybrid SWA-2048 / Global-NoPE + DFlash-2 `B=16` + ViT-G/14 Vision, 1M context)** on **AMD Radeon 8060S (`gfx1151`, RDNA 3.5, 40 CUs)**.
+`patches/libosmos-0.37.0-gfx1151-muse-glimmer.patch` is a clean unified diff against upstream **`libosmos v0.37.0`** (`7ba3141`) targeting **Meta Muse Glimmer 1.5 (30B Dense hybrid SWA-2048 / Global-NoPE + DFlash-2 `B=16` + ViT-G/14 Vision, 1M context)** on **AMD Radeon 8060S (`gfx1151`, RDNA 3.5, 40 CUs)**.
+
+> **Rebased onto `libosmos v0.37.0` (2026-12)**: Preserves 100% of upstream `v0.34.0`–`v0.37.0` improvements — including **`v0.36.1`'s 27.9× W4A8 KLD accuracy fix** (`FQ4_ACT_GROUP=32` + quantized integer `xsum`, verified `mean_KLD=0.000402` vs `0.0112` on `v0.33.0`, `top1=16/16`), **4096-token Vision OCR** + PNG alpha compositing + Lanczos-3 + EXIF orientation (`v0.36.0`), **4-tier 128K+ prefill** (`v0.35.4`), zero-extra-VRAM W4A8 drafter activation carving, non-fsync pinned async DMA KV slots, and `--adapter` / `kCbQ4K` drafter support — while layering all of our unique `gfx1151` & Muse Glimmer 1.5 optimizations on top with **0 warnings, 0 target kernel spills, 0 leaked GPU bytes, and 100% 0-ULP determinism**.
+>
+> **Note on `kv_tokens` sizing in `v0.37.0`**: When `kv_tokens` is omitted from `osmos.json`, `v0.37.0` auto-allocates `parallel × max_context` (`4 × 1M = 4M tokens = 16.25 GiB`). Setting `"kv_tokens": 1048576` (included in `services/scripts/osmos*.json.example`) keeps the shared 1M-token global KV pool at `4.06 GiB` (`~24.9 GiB` total Muse footprint), ideal for dual-residency alongside `Qwen4-35B-A3B`.
 
 ---
 
@@ -47,7 +51,21 @@
    - **Dynamic Session-Aware Draft LM-Head Tile Shortlist + Drafter Micro-Fusions (`kernels/fq4.hip`, `kernels/q4x_dflash.hip`, `src/dflash/hip_dflash_core.c`, `src/mg/hip_mg_{draft*,seq,step}.c`)**: Zero-duplication tile-indexed `fq4_mat_tiles` + `q4x_df_topk_fast_prob_remap` scores the base 163,840 BPE rows + all 2,112 Harmony/special rows + every rare token tile (`tok >> 4`) seen in the active prompt/session (auto-fallback to full 202K above 93% coverage; target always evaluates full 202,048 vocab -> 0-ULP lossless; opt-out `OSMOS_DF_SHORTLIST=0`, base override `OSMOS_DF_SHORTLIST_BASE`), paired with fused `fq4_df_conv_quant`, `x16_non_fq4` reuse on `conv_proj`/`sel_proj`, and single-quantize paired K/V seeding in `df_seed_lanes` (cutting drafter latency from `12.9 → 10.8 ms`, ~96% of physical DRAM bandwidth with 0 acceptance loss).
    - **4-Shard Interleaved Parallel Meta INT4 Upload, Multi-Core ViT Repack & Binary Tokenizer Cache (`src/mg/hip_mg_make.c`, `src/model/meta_int4.c`, `src/vision/hip_vision.c`)**: 4-worker × 4-slot shard-interleaved NVMe+GPU staging pipeline with `POSIX_FADV_SEQUENTIAL` and unzeroed FQ4 allocations (zeroing only trailing 16 B `GPU_BUFS_PAD`), `cpu_par_rows` parallel `META_VIS_Q4_1`/`Q8_0` repack (ViT-G/14 2.0 GiB load drops to **`803.5 ms`**, 0 bytes leaked), and stat+`fast_hash64` validated binary tokenizer cache in `~/.cache/osmos/tok_*.bin` (`0.041 s → 0.010 s`, opt-out `OSMOS_NO_TOK_CACHE=1`), slashing full 1M-ctx Meta INT4 cold boot from **`8.66 s → 5.39 s` (`-37.8%`)**.
 
-### Same-TDP Isolated A/B (ROG Flow Z13, 60/75/80W Performance, 1M Context, Native Meta INT4)
+### `libosmos v0.37.0` vs `v0.33.0` Live A/B (ROG Flow Z13, Native Meta INT4, 1M Context, Quiet GPU)
+
+| Metric / Workload | `osmos-0.33.0` (Patched, `gs=256`) | `osmos-0.37.0` (Patched, `gs=32` KLD Fix) | Delta / Verification |
+|---|---:|---:|---|
+| **W4A8 + F16 KV Precision (`test_mg_parity_gpu`)** | `mean_KLD ≈ 0.0112` | **`mean_KLD = 0.000402`** (`top1=16/16`) | **`27.9×` lower KL divergence** (`Q8_0 KV`: `0.000526`) |
+| **Max Vision Resolution** | `1024 tok/image` | **`4096 tok/image`** (`299.6 ms` `448×448`) | **`4×` OCR detail** + PNG alpha + Lanczos-3 + EXIF |
+| **15-Node Tree Decode (`test_mg_dflash_gpu`, T=0.7)** | `71.99` (INT4) / `88.79 tok/s` (GGUF) | **`89.34`** (`6.11×` INT4) / **`89.54 tok/s`** (`6.16×` GGUF) | **`+24.1%` INT4**, **0-ULP EXACT** (`plain == chain == tree`) |
+| **15-Node Tree Greedy (`test_mg_dflash_gpu`)** | `69.00` (INT4) / `75.92 tok/s` (GGUF) | **`76.37`** (`5.21×` INT4) / **`74.92 tok/s`** (`5.16×` GGUF) | **`+10.7%` INT4**, **0-ULP EXACT**, `S=4` `133.1 tok/s` |
+| **HTTP `code_sampled` (T=1.0, 512 tok)** | `36.6 tok/s` (`14.10 s`) | **`41.8 tok/s`** (`12.37 s`) | **`+14.2%`** faster interactive decode |
+| **HTTP `code_edit_greedy` (2K→512, Prompt Lookup)** | `134.0 tok/s` | **`161.2 tok/s`** | **`+20.3%`** faster decode |
+| **HTTP `prefill_10k_cold` (13.2K tok)** | `584.2` pp / `72.4` dec | `469.9` pp / **`79.0` dec** | **`+9.1%` decode** (`gs=32` trades ~19% prefill for `27.9×` KLD) |
+| **HTTP `prefill_10k_cached` TTFT (13.2K tok)** | `306.2 ms` | **`259.2 ms`** (`51.1K` eff tok/s) | **`-15.3%` TTFT** |
+| **GPU Ledger & Kernel Spills** | `0 B` leaked / `0` spills | **`0 B` leaked / `0` target spills** | Verified `test_engine_ledger_gpu mg-30b` (`17.28 GiB` base) |
+
+### Same-TDP Isolated A/B (Historical `v0.33.0` Tier-1 Upgrade Progression, Native Meta INT4)
 
 | Workload | Pre-Upgrade Baseline (Linear Chain, Asc CDF) | Upgraded Plan B (15-Node Tree, Desc CDF, 164K Shortlist, 4-Shard Load) | Delta / Parity |
 |---|---:|---:|---|
@@ -89,26 +107,24 @@
 - `OSMOS_DF_CONV_Q8=0`: Opts out of load-time `Q8_0` quantization for DFlash-2 `conv_proj` tensors.
 - `OSMOS_DF_HEAD_Q4=0`: Opts out of `Q4_0` draft LM-head quantization on `Q8_0`/`BF16` checkpoints (enabled by default).
 - `OSMOS_DF_NO_W4A8=1`: Disables W4A8 FQ4 drafter path on GGUF checkpoints (debug/comparison; native Meta INT4 stays FQ4).
-- `OSMOS_FQ4_GS_D`, `OSMOS_FQ4_GS_Q`, `OSMOS_FQ4_GS_FF`: Optional FQ4 activation group-size overrides (`32`/`64`/`128`/`256`; `OSMOS_FQ4_GS_FF` supports `32`/`64`/`128`).
 - `OSMOS_MIX_CHUNK`, `OSMOS_MIX_DECODE_MS`, `OSMOS_MIX_DECODE_ROUNDS`: Mixed prefill+decode scheduler tuning.
-- `OSMOS_SLOTS_FSYNC=1`: Enables per-slot `fsync()` durability on disk prefix cache writes.
 
 ---
 
 ## How to Apply & Build
 
 ```bash
-# Clone upstream libosmos v0.33.0 WITH submodules (required for third_party/libevt)
-# Recommended location for osmos-muse-glimmer-1.5.sh: $OPS_DIR/libosmos/osmos-0.33.0 (default ~/gufo-ops/libosmos/osmos-0.33.0)
+# Clone upstream libosmos v0.37.0 WITH submodules (required for third_party/libevt)
+# Recommended location for osmos-muse-glimmer-1.5.sh: $OPS_DIR/libosmos/osmos-0.37.0 (default ~/gufo-ops/libosmos/osmos-0.37.0)
 mkdir -p ~/gufo-ops/libosmos && cd ~/gufo-ops/libosmos
-git clone --recurse-submodules --branch v0.33.0 https://github.com/mrsirg97-rgb/libosmos osmos-0.33.0
-cd osmos-0.33.0
+git clone --recurse-submodules --branch v0.37.0 https://github.com/mrsirg97-rgb/libosmos osmos-0.37.0
+cd osmos-0.37.0
 
 # Apply the gfx1151 optimization patch
-patch -p1 < /path/to/rog-flow-z13-strix-halo-ai/patches/libosmos-0.33.0-gfx1151-muse-glimmer.patch
+patch -p1 < /path/to/rog-flow-z13-strix-halo-ai/patches/libosmos-0.37.0-gfx1151-muse-glimmer.patch
 
 # Build with ROCm (gfx1151, -O3 kernels, -Wall -Werror)
-# If using a vendored ROCm tree, export ROCM=/path/to/rocm-root ROCM_PATH=$ROCM HIP_PATH=$ROCM HIP_DEVICE_LIB_PATH=$ROCM/lib/llvm/amdgcn/bitcode
+# If using a vendored ROCm tree, pass ROCM=/path/to/rocm-root and DEVICE_LIB_PATH=$ROCM/lib/llvm/amdgcn/bitcode (do NOT export HIP_PATH)
 make -j$(nproc) all serve api gpu-build
 
 # Run host & GPU regression suites (0-ULP parity, 1M ctx safety, mixed-scheduler, ViT-G/14)
@@ -117,8 +133,9 @@ make gpu-tests
 
 # Optional: real-model GPU suites accept custom GGUF/Meta INT4 paths via exported environment variables
 # (note: upstream libosmos test sources keep /home/sirg/Models/... as fallback when unset):
+export OSMOS_MG_MODEL=/path/to/Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf
 export MG_MODEL=/path/to/Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf
 export MG_MMPROJ=/path/to/mmproj-Muse-Glimmer-1.5-30B-INT4.gguf
 export MG_DRAFTER=/path/to/dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf
-./bin/gpu/test_mg_safety_gpu && ./bin/gpu/test_mg_vision_gpu
+./bin/gpu/test_mg_parity_gpu && ./bin/gpu/test_mg_dflash_gpu && ./bin/gpu/test_mg_safety_gpu && ./bin/gpu/test_mg_vision_gpu
 ```

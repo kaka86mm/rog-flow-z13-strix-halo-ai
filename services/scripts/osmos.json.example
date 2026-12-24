@@ -9,6 +9,7 @@
   },
   "parallel": 4,
   "max_context": 1048576,
+  "kv_tokens": 1048576,
   "max_tokens": 2048,
   "max_body_mb": 64,
   "kv_q8": false,

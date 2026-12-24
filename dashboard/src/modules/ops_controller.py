@@ -699,6 +699,9 @@ class JevController:
     # Curated XDNA2 NPU2 System-One decision models: (tag, desc_en, desc_zh)
     DECISION_CATALOG = [
         ("d1-omni:2b", "Liquid d1-Omni 2B · BFP16 · 4.2G · 80ms · Img+Audio (Rec)", "Liquid d1-Omni 2B · BFP16 · 4.2G · 80ms · 图+原生音频 (推荐)"),
+        ("d1:3b", "Liquid d1 3B · FLM v1.0.17 · Text/Router", "Liquid d1 3B · FLM v1.0.17 · 文本/路由"),
+        ("d1:2b", "Liquid d1 2B · FLM v1.0.17 · Fast Text/Router", "Liquid d1 2B · FLM v1.0.17 · 快速文本/路由"),
+        ("d1-omni:600m", "Liquid d1-Omni 600M · Ultra-Light Img+Audio", "Liquid d1-Omni 600M · 超轻量图文+音频"),
         ("d3:mini", "vLLM-SR d3-mini 4B · Q4_K · 3.2G · 536ms · DI 52.6 (Balanced)", "vLLM-SR d3-mini 4B · Q4_K · 3.2G · 536ms · DI 52.6 (均衡)"),
         ("d3:flash", "vLLM-SR d3-flash 9B · Q4_K · 5.7G · 1.0s · DI 55.8 (High Acc)", "vLLM-SR d3-flash 9B · Q4_K · 5.7G · 1.0s · DI 55.8 (高精度)"),
         ("d3:nano", "vLLM-SR d3-nano 2B · Q4_K · 1.9G · 252ms · DI 38.9 (Compact)", "vLLM-SR d3-nano 2B · Q4_K · 1.9G · 252ms · DI 38.9 (轻量)"),
@@ -1180,7 +1183,7 @@ class MuseController:
             "context_length": 1048576,
             "reuse_hits": 0,
             "loop_stuck": 0,
-            "version": "0.33.0",
+            "version": "0.37.0",
             "uptime_secs": None,
         }
         if not text:
@@ -1276,7 +1279,7 @@ class MuseController:
             "state": state,
             "model": "glimmer_1_5",
             "port": port,
-            "version": metrics.get("version", "0.33.0"),
+            "version": metrics.get("version", "0.37.0"),
             "context_length": metrics.get("context_length", 1048576),
             "running": metrics.get("running", 0),
             "prefill_tokens": pt,

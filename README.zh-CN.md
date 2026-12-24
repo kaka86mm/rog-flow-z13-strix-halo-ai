@@ -40,10 +40,10 @@ flowchart LR
 
 | 指标 | 真机实测 | 说明 |
 |---|---:|---|
-| **Muse Glimmer 1.5 (`:8081`) 原生 Meta INT4** | **`5.44 s` 冷启 · `24.9 GiB`** | `libosmos v0.37.0`：4 分片并行直读 Meta `fractional_q4` + **`27.9×` W4A8 KLD 修复**（`mean_KLD=0.000402`, `gs=32`；可选 `kv_q8: true` 仅 `+2.84 GiB` 换 `15.6×` Global KV 精度）+ 4096-tok OCR（`kv_tokens=1M`，100% 兼容 GGUF） |
-| **Muse Glimmer 1.5 (`:8081`) 单流解码** | **`46.2–90.1 tok/s`** | **EMA 门控 `15↔31` 节点代价感知分支树** + **Hybrid Prompt Lookup × DFlash-2 混合树**（零额外显存）+ 降序概率 CDF 耦合 + 动态 164K 短名单（`code_sampled T=1.0` `59.0 tok/s`，`code_edit` `165–171 tok/s`，`structured_json` `183.1 tok/s`，`test_mg_dflash_gpu` 31 节点贪心 `80.6` / 采样 `90.1 tok/s`，全路 0-ULP 逐 bit 一致） |
+| **Muse Glimmer 1.5 (`:8081`) 原生 Meta INT4** | **`5.44–5.68 s` 冷启 · `27.7 GiB` (`kv_q8`)** | `libosmos v0.37.0`：4 分片并行直读 Meta `fractional_q4` + **`27.9×` W4A8 KLD 修复**（`mean_KLD=0.000402`, `gs=32`）+ **`kv_q8: true` `Q8_0` Global KV**（仅 `+2.84 GiB` 换 **`15.6×` Global KV 精度**，1M ctx）+ 4096-tok OCR |
+| **Muse Glimmer 1.5 (`:8081`) 单流解码** | **`48.0–90.1 tok/s`** | **EMA 门控 `15↔31` 节点代价感知分支树** + **Hybrid Prompt Lookup × DFlash-2 混合树**（零额外显存）+ 降序概率 CDF 耦合 + 动态 164K 短名单（`code_greedy kv_q8` `48.0 tok/s` @75W 降压，`code_sampled T=1.0` `59.0 tok/s`，`code_edit` `165–171 tok/s`，`structured_json` `183.1 tok/s`，`test_mg_dflash_gpu` 31 节点贪心 `80.6` / 采样 `90.1 tok/s`，全路 0-ULP 逐 bit 一致） |
 | **Muse Glimmer 1.5 (`:8081`) 四路并发** | **`122.8–135.8 tok/s`** | `osmos-serve` `S=4` 批处理（`gs=32` W4A8 FQ4，原生 Meta INT4 `135.84` vs GGUF `122.8`，0-ULP 贪心一致） |
-| **Muse Glimmer 1.5 (`:8081`) 冷预填充** | **`506–539 tok/s`** | 无损 `gs=32` **`RM=2` WMMA + 跨奇偶 VOPD FMA**（`13.2K` 冷预填充 `505.6` / 引擎 `506.7 tok/s`，`2K` `528.8` / 引擎 `539.4`，缓存命中 TTFT **`249.6 ms`**，`fq4.o` 全 25 核 `SCR=0`） |
+| **Muse Glimmer 1.5 (`:8081`) 冷预填充** | **`506–557 tok/s`** | 无损 `gs=32` **`RM=2` WMMA + 跨奇偶 VOPD FMA**（60W 默认 `506–539 tok/s`；**`kv_q8: true` + `75/90/93W` + `CO -25`** 13.2K 冷预填充 **`557.0 tok/s` / `23.70 s`**，`fq4.o` 全 25 核 `SCR=0`） |
 | **Muse Global `Q4_1` / `Q8_0` 注意力 (`@64K`)** | **`2.91×` 解码 / `+30.8%` 预填充** | `v_pk_fma_f16` `Q4_1` + 显式隔离 `mg16` `Q8_0` + 4 级 `128→512→2K→4K` 1M 分块（1M 基础总占 `18.41 GiB`） |
 | **Muse ViT-G/14 视觉编码 (`448×448`)** | **`648–814 ms` 加载 · `300 ms` 编码** | 最高 **4096 tok/图** OCR + PNG Alpha + Lanczos-3 + EXIF + 全链融合视觉管线（0-ULP 一致，`0 B` 泄漏） |
 | **Muse 混推最大 ITL 抖动** | **`7,270 ms → 567 ms`** | 降幅 **`12.8×`**，中位 ITL `81.8 ms`，纯预填充 0 回归 |
@@ -51,7 +51,8 @@ flowchart LR
 | **Jev NPU (`:52625`, `d1-omni:2b`) 决策** | **`78–84 ms`** | `flm v1.0.17` 6 模型真机帕累托冠军（`82.6 ms`, `54/56 = 96.4%`, 唯一带音频；对比 `d3:*` `215–1,588 ms`）+ 破坏性命令拦截（`risk=0.95`） |
 | **跨模型升级 (`Qwen4 → Muse`, 3.5K tok)** | **`582 ms` vs `5,994 ms`** | 空闲影子预热命中 **`98.6%` KV 缓存**，首字提速 **`10.3×`** |
 | **双模型串行切换 (`Q4 ↔ Muse`)** | **实测 `~0 ms` 损失** | Qwen4 TTFT `61–84 ms`，Muse TTFT `644–649 ms` |
-| **全套同驻物理内存占用** | **`80 / 121.5 GiB`** | 余量 `40 GiB`，**`Swap = 0 B`**（Qwen4 + Muse + Jev + 网关 + 桌面） |
+| **AC 功耗墙 + 降压 (`75/90/93W`, `CO -25`)** | **`+8.3%` Muse 预填充 / `+25.7%` Q4 解码** | 待机静音风扇曲线（`57°C` 仅 `4000 RPM`），Qwen4 6K `2928 / 121.3 tok/s`，CPU 全核 `+16.6%`（`3772 MHz`，32 线程 `5140 MHz` 逐核烤机 0 MCE） |
+| **全套同驻物理内存占用** | **`83 / 121.5 GiB`** | 余量 `~37 GiB`，**`Swap = 0 B`**（Qwen4 + Muse `kv_q8` + Jev + 网关 + 桌面） |
 | **托盘右键菜单响应延迟** | **`1.52 ms`** | 全后台异步缓存快照，UI 主线程 0 阻塞 |
 
 ---

@@ -36,10 +36,10 @@ flowchart LR
 
 | Metric | Measured Result | Notes |
 |---|---:|---|
-| **Muse Glimmer 1.5 (`:8081`) Native Meta INT4** | **`5.44 s` boot · `24.9 GiB`** | `libosmos v0.37.0`: 4-shard parallel Meta `fractional_q4` loader + **`27.9×` W4A8 KLD fix** (`mean_KLD=0.000402`, `gs=32`; optional `kv_q8: true` `+2.84 GiB` for `15.6×` lower Global KV KLD) + 4096-tok Vision OCR (`kv_tokens=1M`, 100% GGUF compatible) |
-| **Muse Glimmer 1.5 (`:8081`) Decode (Single)** | **`46.2–90.1 tok/s`** | **EMA-gated `15↔31`-node cost-aware adaptive tree** + **Hybrid Prompt Lookup × DFlash-2 Tree** (`0` extra VRAM) + descending-CDF coupling + 164K shortlist (`code_sampled T=1.0` `59.0 tok/s`; `code_edit` `165–171 tok/s`; `structured_json` `183.1 tok/s`; `test_mg_dflash_gpu` `80.6` greedy 31-node / `90.1 tok/s` T=0.7, 0-ULP exact) |
+| **Muse Glimmer 1.5 (`:8081`) Native Meta INT4** | **`5.44–5.68 s` boot · `27.7 GiB` (`kv_q8`)** | `libosmos v0.37.0`: 4-shard parallel Meta `fractional_q4` loader + **`27.9×` W4A8 KLD fix** (`mean_KLD=0.000402`, `gs=32`) + **`kv_q8: true` `Q8_0` Global KV** (`+2.84 GiB` for **`15.6×` lower Global KV KLD** `0.000526`, 1M ctx) + 4096-tok Vision OCR |
+| **Muse Glimmer 1.5 (`:8081`) Decode (Single)** | **`48.0–90.1 tok/s`** | **EMA-gated `15↔31`-node cost-aware adaptive tree** + **Hybrid Prompt Lookup × DFlash-2 Tree** (`0` extra VRAM) + descending-CDF coupling + 164K shortlist (`code_greedy kv_q8` `48.0 tok/s` @75W UV; `code_sampled T=1.0` `59.0 tok/s`; `code_edit` `165–171 tok/s`; `structured_json` `183.1 tok/s`; `test_mg_dflash_gpu` `80.6` greedy 31-node / `90.1 tok/s` T=0.7, 0-ULP exact) |
 | **Muse Glimmer 1.5 (`:8081`) Decode (4-Lane)** | **`122.8–135.8 agg tok/s`** | Batched `S=4` (`gs=32` W4A8 FQ4, Native Meta INT4 `135.84` vs GGUF `122.8`, 0-ULP exact) |
-| **Muse Glimmer 1.5 (`:8081`) Cold Prefill** | **`506–539 tok/s`** | Lossless `gs=32` **`RM=2` WMMA + cross-parity VOPD FMA** (`13.2K` cold `505.6` / `506.7` eng tok/s, `2K` `528.8` / `539.4` eng, cached TTFT **`249.6 ms`**, `SCR=0` across all 25 `fq4.o` kernels) |
+| **Muse Glimmer 1.5 (`:8081`) Cold Prefill** | **`506–557 tok/s`** | Lossless `gs=32` **`RM=2` WMMA + cross-parity VOPD FMA** (`506–539 tok/s` @60W stock; **`557.0 tok/s`** / `23.70 s` TTFT on 13.2K cold with **`kv_q8: true` + `75/90/93W` + `CO -25`**, `SCR=0` across all 25 `fq4.o` kernels) |
 | **Muse Global `Q4_1` / `Q8_0` Attention (`@64K`)** | **`2.91×` decode / `+30.8%` prefill** | Packed `v_pk_fma_f16` `Q4_1` + scoped `mg16` `Q8_0` + 4-tier `128→512→2K→4K` 1M chunking (`18.41 GiB` base held) |
 | **Muse ViT-G/14 Vision Encode (`448×448`)** | **`648–814 ms` load · `300 ms` encode** | Up to **4096 tok/image** OCR + PNG alpha + Lanczos-3 + EXIF + fused `Q4_1`/`Q8_0` ViT pipeline (0-ULP exact, `0 B` leaked) |
 | **Muse Mixed Prefill+Decode Max ITL** | **`7,270 ms → 567 ms`** | **`12.8×` reduction**, median ITL `81.8 ms`, 0% pure prefill regression |
@@ -47,7 +47,8 @@ flowchart LR
 | **Jev NPU (`:52625`, `d1-omni:2b`) Routing** | **`78–84 ms`** | Live 6-model `flm v1.0.17` Pareto winner (`82.6 ms`, `54/56 = 96.4%`, audio-capable vs `d3:*` `215–1,588 ms`) + destructive guardrail (`0.95` risk, `0` out tok) |
 | **Cross-Model Escalation (`Qwen4 → Muse`, 3.5K tok)** | **`582 ms` vs `5,994 ms`** | **`10.3×` faster TTFT** via idle Shadow Prefix Warmup (`98.6%` KV hit) |
 | **Serial Model Switching (`Q4 ↔ Muse`)** | **`~0 ms` penalty** | Qwen4 `61–84 ms` TTFT, Muse `644–649 ms` TTFT (both resident in GTT) |
-| **Full Stack Co-Residency Memory** | **`80 / 121.5 GiB`** | `40 GiB` free, **`Swap: 0 B`** (Qwen4 + Muse + Jev + Router + Desktop) |
+| **Tuned AC TDP + CO (`75/90/93W`, `CO -25`)** | **`+8.3%` Muse pp / `+25.7%` Q4 dec** | Quiet-at-idle custom fan (`4000 RPM` @ `57°C`), Qwen4 6K `2928 / 121.3 tok/s`, CPU `+16.6%` (`3772 MHz` all-core, `5140 MHz` SC CoreCycler `0` MCE) |
+| **Full Stack Co-Residency Memory** | **`83 / 121.5 GiB`** | `~37 GiB` free, **`Swap: 0 B`** (Qwen4 + Muse `kv_q8` + Jev + Router + Desktop) |
 | **Command Center Tray Menu Latency** | **`1.52 ms`** | Zero blocking I/O on UI thread (`setup_menu` reads async cache snapshots) |
 
 ---

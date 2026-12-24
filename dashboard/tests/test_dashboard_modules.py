@@ -111,6 +111,24 @@ class TestPowerControllerBatteryGuard(unittest.TestCase):
             fake_llm.stop.assert_called_once()
             fake_muse.service_action.assert_called_once_with("stop")
 
+    def test_custom_z13ctl_ac_profile_preserved_and_applied(self):
+        n = DummyNotifier()
+        with tempfile.TemporaryDirectory() as td:
+            cfg = Path(td) / "auto.conf"
+            cfg.write_text("AUTO_SWITCH=1\nAC_PROFILE=ai-75w-uv25\nBATTERY_PROFILE=quiet\n", encoding="utf-8")
+            with mock.patch("modules.power_controller._AUTO_CONFIG_FILE", cfg), \
+                 mock.patch.object(PowerController, "check_available", return_value=True), \
+                 mock.patch.object(PowerController, "_read_current_profile", return_value="balanced"):
+                pc = PowerController(n)
+                self.assertEqual(pc._ac_profile, "ai-75w-uv25")
+                ok_res = mock.MagicMock(returncode=0, stdout="Profile set", stderr="")
+                with mock.patch.object(pc, "_run_z13ctl", return_value=ok_res) as m_z13, \
+                     mock.patch.object(pc, "_apply_platform_profile") as m_ppd:
+                    self.assertTrue(pc.set_profile("ai-75w-uv25"))
+                    # Custom profile must call `z13ctl profile --set ai-75w-uv25` only, without clobbering TDP
+                    m_z13.assert_called_once_with(["z13ctl", "profile", "--set", "ai-75w-uv25"], timeout=20)
+                    m_ppd.assert_called_once_with("ai-75w-uv25")
+
 
 class TestOptionalServicesHiddenWhenUninstalled(unittest.TestCase):
     def test_ops_manager_skips_uninstalled_clash_and_nblink(self):

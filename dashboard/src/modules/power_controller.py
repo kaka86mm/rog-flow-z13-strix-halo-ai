@@ -22,6 +22,7 @@ POWER_PROFILES = {
 
 _AUTO_CONFIG_FILE = Path.home() / ".config" / "strix-halo" / "auto.conf"
 _PROFILE_CACHE_FILE = Path.home() / ".config" / "strix-halo" / "tray-profile.conf"
+_CUSTOM_PROFILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$")
 
 # Tray profile -> power-profiles-daemon profile (amd_pstate EPP control).
 _PPD_TARGETS = {
@@ -268,9 +269,9 @@ class PowerController:
                         self._auto_enabled = v in ("1", "true", "yes")
                     elif k == "AUTO_STOP_LLM":
                         self._auto_stop_llm = v in ("1", "true", "yes")
-                    elif k == "AC_PROFILE" and v in POWER_PROFILES:
+                    elif k == "AC_PROFILE" and (v in POWER_PROFILES or _CUSTOM_PROFILE_RE.fullmatch(v)):
                         self._ac_profile = v
-                    elif k == "BATTERY_PROFILE" and v in POWER_PROFILES:
+                    elif k == "BATTERY_PROFILE" and (v in POWER_PROFILES or _CUSTOM_PROFILE_RE.fullmatch(v)):
                         self._battery_profile = v
                     elif k == "BATTERY_REFRESH":
                         try:

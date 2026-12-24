@@ -84,9 +84,28 @@ Sleep/resume on Strix Halo with 65+ GiB of pinned ROCm GTT buffers + USB4/NHI + 
 | `custom` | Firmware custom | — | Direct `z13ctl profile --set custom` |
 | `auto` | AC → `performance`, DC → `efficient` | Auto | One-shot AC/battery profile apply |
 
-> **Physics note on TDP / Curve Optimizer Undervolt (`pwrcfg uv --set -15..-25`)**:
-> - **LLM Decode** (`M=1` / `M=16` verify) is ~95% LPDDR5X-8000 memory-bandwidth bound (~221 / 225 GB/s). Raising TDP or undervolting gives ~0–3% decode speedup, mainly lowering temperature and fan RPM.
-> - **Long-context Prefill & ViT-G/14 Vision** are compute/clock bound. Moving from `70W` to `80/92W` + safe Curve Optimizer undervolt lifts sustained gfx1151 clocks by ~5–12%.
+### Verified Real-Silicon TDP + Fan Curve + Curve Optimizer Sweet Spot (GZ302EA AC, `kv_q8: true`)
+
+Stepwise benchmarking on AC power across `60/75/80W`, `75/90/93W`, `80/92/93W --force`, and CPU Curve Optimizer `0 → -10 → -15 → -20 → -25` (validated via a 32-thread per-core peak-boost CoreCycler up to `5,140 MHz` + C-state idle transitions + simultaneous 89W Muse 13.2K GPU prefill load-line droop, **`0` MCE / GPU / SMU kernel errors**):
+
+| Setting | Muse 13.2K Cold Prefill (`kv_q8=true`) | Qwen4 6K Prefill / Decode | CPU All-Core (`mc_avg` / iters) | Load Peak Temp / Fan | Idle Acoustics |
+|---|---:|---:|---:|---:|---|
+| Stock `performance` (`60/75/80W`, auto fan, `CO 0`) | `514.1 tok/s` (`25.67 s`, `2122 MHz`) | `2743.5` / `96.5 tok/s` | `3213 MHz` (`1.124M`) | `82°C` / `5500 RPM` | Quiet (`~4200 RPM`) |
+| `75/90/93W` + progressive fan (`CO 0`) | `553.5 tok/s` (`23.85 s`, `+7.7%`) | `2951.2` / `114.5 tok/s` | `3534 MHz` (`1.231M`, `+9.5%`) | `84°C` / `8200 RPM` | Quiet (`~4000 RPM`) |
+| `80/92/93W --force` (`CO 0`) | `553.2 tok/s` (`23.87 s`, `+7.6%`) | `2960.2` / `111.4 tok/s` | `3570 MHz` (`1.250M`, `+11.2%`) | `87°C` / `8900 RPM` | **Loud (`≥50%` forced floor!)** |
+| **`75/90/93W` + progressive fan + `CO -25`** | **`557.0 tok/s` (`23.70 s`, `+8.3%`, `2507 MHz` peak)** | **`2928.0` / `121.3 tok/s` (`+25.7%` dec)** | **`3772 MHz` (`1.311M`, `+16.6%`)** | `86°C` / `8900 RPM` | **Quiet (`4000 RPM` @ `57°C`)** |
+
+- **Why `75/90/93W` beats `80/92/93W --force`**: `z13ctl` enforces a mandatory `≥50%` PWM fan floor at idle whenever `PL1 > 75W`, yet `75/90/93W` delivers `100%` of the AI prefill speedup while staying whisper-quiet below `65°C`.
+- **Reproduce & persist across reboot/sleep** (automatically reapplied by `z13ctl.service` daemon; back off to `-20` if your silicon sample shows any light-idle instability):
+
+```bash
+z13ctl profile --set performance
+z13ctl tdp --set 75 --pl2 90 --pl3 93
+z13ctl fancurve --set "48:4%,55:10%,60:16%,65:26%,70:44%,75:64%,80:84%,85:100%"
+z13ctl undervolt --set -25
+z13ctl profile --save-as ai-75w-uv25
+# Optional: set AC_PROFILE=ai-75w-uv25 in ~/.config/strix-halo/auto.conf so Command Center restores it on AC plug-in
+```
 
 ### Automatic 60Hz / 180Hz Switcher (`system/bin/z13-refresh-switcher.py` + `z13-refresh.service`)
 Listens to `org.freedesktop.UPower` AC/battery events and calls GNOME Mutter `ApplyMonitorsConfig` over D-Bus to switch the Z13 panel seamlessly between **180Hz on AC** and **60Hz on battery**.

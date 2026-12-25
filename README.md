@@ -17,7 +17,7 @@ flowchart LR
     Jev["System 1: XDNA2 NPU (:52625)\nFastFlowLM d1-omni:2b\n~80ms · 0 output tokens"]
     Q4["System 2 Fast Lane (:8080)\nQwen4-35B-A3B MoE (3B active)\nUD-Q4_K_XL + DFlash2 · 256K ctx"]
     Muse["System 2 Deep Lane (:8081)\nMuse Glimmer 1.5 30B Dense\nW4A8 FQ4 + DFlash-2 + ViT-G/14 · 1M ctx"]
-    CC["Strix Halo Command Center v8.8.3\nPyQt6 Tray · Live Telemetry · Ops"]
+    CC["Strix Halo Command Center v8.8.5\nPyQt6 Tray · Live Telemetry · Ops"]
 
     Client --> Router
     Router <-->|"80ms route / thinking / guardrail"| Jev
@@ -36,10 +36,10 @@ flowchart LR
 
 | Metric | Measured Result | Notes |
 |---|---:|---|
-| **Muse Glimmer 1.5 (`:8081`) Native Meta INT4** | **`5.44–5.68 s` boot · `27.7 GiB` (`kv_q8`)** | `libosmos v0.37.0`: 4-shard parallel Meta `fractional_q4` loader + **`27.9×` W4A8 KLD fix** (`mean_KLD=0.000402`, `gs=32`) + **`kv_q8: true` `Q8_0` Global KV** (`+2.84 GiB` for **`15.6×` lower Global KV KLD** `0.000526`, 1M ctx) + 4096-tok Vision OCR |
-| **Muse Glimmer 1.5 (`:8081`) Decode (Single)** | **`48.0–90.1 tok/s`** | **EMA-gated `15↔31`-node cost-aware adaptive tree** + **Hybrid Prompt Lookup × DFlash-2 Tree** (`0` extra VRAM) + descending-CDF coupling + 164K shortlist (`code_greedy kv_q8` `48.0 tok/s` @75W UV; `code_sampled T=1.0` `59.0 tok/s`; `code_edit` `165–171 tok/s`; `structured_json` `183.1 tok/s`; `test_mg_dflash_gpu` `80.6` greedy 31-node / `90.1 tok/s` T=0.7, 0-ULP exact) |
-| **Muse Glimmer 1.5 (`:8081`) Decode (4-Lane)** | **`122.8–135.8 agg tok/s`** | Batched `S=4` (`gs=32` W4A8 FQ4, Native Meta INT4 `135.84` vs GGUF `122.8`, 0-ULP exact) |
-| **Muse Glimmer 1.5 (`:8081`) Cold Prefill** | **`506–557 tok/s`** | Lossless `gs=32` **`RM=2` WMMA + cross-parity VOPD FMA** (`506–539 tok/s` @60W stock; **`557.0 tok/s`** / `23.70 s` TTFT on 13.2K cold with **`kv_q8: true` + `75/90/93W` + `CO -25`**, `SCR=0` across all 25 `fq4.o` kernels) |
+| **Muse Glimmer 1.5 (`:8081`) Native Meta INT4** | **`5.4–5.7 s` boot · `27.7 GiB` (`kv_q8`)** | `libosmos v0.37.1`: 4-shard parallel Meta `fractional_q4` loader + **`27.9×` W4A8 KLD fix** (`mean_KLD=0.000402`, `gs=32`) + **`kv_q8: true` `Q8_0` Global KV** (`+2.84 GiB` for **`15.6×` lower Global KV KLD** `0.000526`, 1M ctx) + 4096-tok Vision OCR + per-token SSE (`0.98` ratio) + `cache_prompt: false` |
+| **Muse Glimmer 1.5 (`:8081`) Decode (Single)** | **`60.0–102.3+ tok/s`** | **`v0.37.1` + `m16` `14 waves/SIMD` (`103 VGPR`)** + union-LDS `float4` stores + EMA-gated `15↔31`-node hybrid tree (`json_reason` `49.8 → 60.0 tok/s` **`+20.5%`**, `zh_prose` `59.7 → 70.6 tok/s` **`+18.3%`**, `code_edit` `102.3 tok/s`; `test_mg_dflash_gpu` `80.6` greedy 31-node / `90.1 tok/s` T=0.7, 0-ULP exact) |
+| **Muse Glimmer 1.5 (`:8081`) Decode (4-Lane)** | **`154.1 agg tok/s`** | Batched `S=4` 3-run avg (`[154.0, 158.3, 149.9]`, `muse S=3..4 cum=0.30`, **`+6.9%`** vs `v0.37.0`'s `144.2`, **`+10.8%`** vs upstream `0.001` default `139.1`, 0-ULP exact) |
+| **Muse Glimmer 1.5 (`:8081`) Cold Prefill** | **`554.6–558.4 tok/s`** | Lossless `gs=32` `RM=2` WMMA + `split_rm2` `uint4` 16B coalesced stores (`18.1K` `554.6` / `2.9K` `558.4 tok/s` @ `75/90/93W + CO -25 + kv_q8`, **`39/39` `fq4.o` kernels `SCR=0`**) |
 | **Muse Global `Q4_1` / `Q8_0` Attention (`@64K`)** | **`2.91×` decode / `+30.8%` prefill** | Packed `v_pk_fma_f16` `Q4_1` + scoped `mg16` `Q8_0` + 4-tier `128→1K→4K→8K` 1M chunking (`18.41 GiB` base `Q4_1` held) |
 | **Muse ViT-G/14 Vision Encode (`448×448`)** | **`648–814 ms` load · `300 ms` encode** | Up to **4096 tok/image** OCR + PNG alpha + Lanczos-3 + EXIF + fused `Q4_1`/`Q8_0` ViT pipeline (0-ULP exact, `0 B` leaked) |
 | **Muse Mixed Prefill+Decode Max ITL** | **`7,270 ms → 567 ms`** | **`12.8×` reduction**, median ITL `81.8 ms`, 0% pure prefill regression |
@@ -47,7 +47,8 @@ flowchart LR
 | **Jev NPU (`:52625`, `d1-omni:2b`) Routing** | **`78–84 ms`** | Live 6-model `flm v1.0.17` Pareto winner (`82.6 ms`, `54/56 = 96.4%`, audio-capable vs `d3:*` `215–1,588 ms`) + destructive guardrail (`0.95` risk, `0` out tok) |
 | **Cross-Model Escalation (`Qwen4 → Muse`, 3.5K tok)** | **`582 ms` vs `5,994 ms`** | **`10.3×` faster TTFT** via idle Shadow Prefix Warmup (`98.6%` KV hit) |
 | **Serial Model Switching (`Q4 ↔ Muse`)** | **`~0 ms` penalty** | Qwen4 `61–84 ms` TTFT, Muse `644–649 ms` TTFT (both resident in GTT) |
-| **Tuned AC TDP + CO (`75/90/93W`, `CO -25`)** | **`+8.3%` Muse pp / `+25.7%` Q4 dec** | Quiet-at-idle custom fan (`4000 RPM` @ `57°C`), Qwen4 6K `2928 / 121.3 tok/s`, CPU `+16.6%` (`3772 MHz` all-core, `5140 MHz` SC CoreCycler `0` MCE) |
+| **Qwen4-35B-A3B (`:8080`, `gufo 0.45.0`)** | **`3239.6 / 123.1 tok/s`** | Equal-thermal vs `0.44.0`: 9.3K cold prefill `2866.0 → 3239.6 tok/s` (**`+13.0%`**, TTFT `3.24 → 2.90 s`), 256-tok decode `111.6 → 123.1 tok/s` (**`+10.3%`**), short TTFT `124.5 ms`, RSS `1.48 GiB → 933 MiB` |
+| **Tuned AC TDP + CO (`75/90/93W`, `CO -25`)** | **`+8.3%` Muse pp / `+25.7%` Q4 dec** | Quiet-at-idle custom fan (`4000 RPM` @ `57°C`), CPU `+16.6%` (`3772 MHz` all-core, `5140 MHz` SC CoreCycler `0` MCE) |
 | **Full Stack Co-Residency Memory** | **`83 / 121.5 GiB`** | `~37 GiB` free, **`Swap: 0 B`** (Qwen4 + Muse `kv_q8` + Jev + Router + Desktop) |
 | **Command Center Tray Menu Latency** | **`1.52 ms`** | Zero blocking I/O on UI thread (`setup_menu` reads async cache snapshots) |
 
@@ -77,16 +78,16 @@ flowchart LR
   - Standalone `Z13_ENV_FILE` autoload, automatic `ConnectError` failover retry, 64 MiB request cap (`413`), bounded header/body timeouts & concurrency guard (`128`), hardened chunked POST & strict `NaN`/`Inf` validation, DNS-rebinding `Host` protection (`403` on foreign Host when listening on loopback; opt-in LAN via `Z13_HOST=0.0.0.0` + `Z13_ALLOWED_HOSTS` + `Z13_ADMIN_TOKEN` bearer auth for remote `/admin/*`, `/stats`, `/metrics`) + localhost-only `Origin` CORS (`403` on cross-origin loopback POSTs), Prometheus `/metrics`, and live `POST /admin/config` persistence.
   - Automated unit + integration test suites (`router/tests/test_z13_router.py`), plus client setup template (`examples/pi-models.json.example` → `~/.pi/agent/models.json`).
 
-### 3. `libosmos v0.37.0` gfx1151 Optimization Patchset (`patches/`)
-- **`patches/libosmos-0.37.0-gfx1151-muse-glimmer.patch`**: Exact clean unified diff against upstream **`libosmos v0.37.0`** (`7ba3141`), preserving **`v0.36.1`'s 27.9× W4A8 KLD accuracy fix** (`gs=32` + quantized integer `xsum`, `mean_KLD=0.000402`), **4096-token Vision OCR**, **4-tier 128K+ prefill**, and zero-extra-VRAM W4A8 drafter while adding:
-  - Zero-spill (`SCR=0` across all 25 kernels in `fq4.o`) lossless `gs=32` W4A8 FQ4 WMMA + BLDS kernels: full-block single-buffered `RM=2, RN=4` (`BM=256, BN=64`, `≤192 VGPRs`, 8 waves/SIMD, `19.0 KB` union LDS) `fq4_wmma_blds_rm2_kernel<16>` & `fq4_gate_up_swiglu_split_rm2<32>` with `sched_barrier(0)` `sb[4]` reuse, cross-parity `v_dual_fmac_f32` pairing + `fq4_neg_nofold`/`fq4_silu_scalar`, `NW=4` (`BM=64`) `M<=16` verify, and 4-CTA/token `mg_qk_rope_kv_split4` (`8≤n≤32`), lifting live `gs=32` prefill to **`506–539 tok/s`** at 60W (**`557.0 tok/s`** with `kv_q8: true` at `75/90/93W + CO -25`, 0-ULP exact).
+### 3. `libosmos v0.37.1` gfx1151 Optimization Patchset (`patches/`)
+- **`patches/libosmos-0.37.1-gfx1151-muse-glimmer.patch`**: Exact clean unified diff against upstream **`libosmos v0.37.1`** (`ec56a64`), preserving **`v0.37.1`** (`RN==2` 12-wave + `uint4` epilogue, burst GEN coalescing, `cache_prompt: false`, per-token SSE burst streaming `0.14 → 0.98`, `auto_stream_ngram`, GCC 15 safety fixes), **`v0.36.1`'s 27.9× W4A8 KLD accuracy fix** (`gs=32` + quantized integer `xsum`, `mean_KLD=0.000402`), **4096-token Vision OCR**, and **4-tier 128K+ prefill** while adding:
+  - Zero-spill (`SCR=0` across all **39/39 kernels in `fq4.o`**) lossless `gs=32` W4A8 FQ4 WMMA + BLDS kernels: `fq4_wmma_blds_m16_kernel` deferred `d0..dm1` + zero-extra-LDS union-LDS `float4` coalesced stores (`120 → 103 VGPR`, **`14 waves/SIMD`**), `fq4_gate_up_swiglu_split_rm2<32>` register-shuffled `uint4` 16-byte coalesced stores (`192 VGPR, 18992 LDS`), `RM=2` cross-parity VOPD FMA, 4-CTA/token `mg_qk_rope_kv_split4` (`8≤n≤32`), and Muse `S=3..4` `cum_min=0.30` threshold (`154.1 agg tok/s` `S=4`).
   - Packed `v_pk_fma_f16` `Q4_1` + explicitly-scoped `mg16` `Q8_0` (keeping MiniCPM5 on `dec16`), 2-wave `fa_mg16_one` (`2.91×` @64K), 16-wave cooperative SWA & Global prefill (`+23–31%` @64K), 4-tier `128→1K→4K→8K` 1M chunking (`18.41 GiB` base `Q4_1` held), and 16-wave `pv_accum16_masked` on `attn_df16`.
   - Fused `fq4_mat_softcap` LM-head (`-25.8 MiB/verify`, `n<=64`), single-pass `q4x_df_topk_fast_prob` (`0` spilling kernels in `q4x_dflash.o`), load-time lossless `Q8_0` DFlash-2 `conv_proj` (`-99 MiB`), `2048`-tok drafter ring rollback parity, and `ViT-G/14` full-pipeline fused `Q4_1`/`Q8_0` QK+2D-RoPE / V-tile / `ffn_up+GELU` / `attn_out+res` / `ffn_down+res` (`275.3 ms` `448×448`, `-20.4%`, 0-ULP exact).
   - Mixed prefill+decode dynamic 256-token chunking (`12.8×` max ITL drop, mixed interleaving regression test), **2048-token zero-copy rollback** (with `prompt_end` & bounded-reply safety), **non-destructive concurrent `slots_read_stream`** with `slots_pin` protection (`32–51×` faster concurrent evicted-slot hits), 4-way 64-bit `fast_hash64` (`v2`, ~35 GB/s), `WAIT_MS=50ms` fast cancel, and `osmos-api`/ATEM parser hardening (mid-conversation `developer` role, untyped & `Optional[Model]` MCP JSON schemas, generic `to=tool`).
   - **Gufo-Inspired Hybrid Decode, EMA-Gated `15↔31`-Node Adaptive Hybrid Tree & Native Meta Original INT4 Safetensors**: Direct 4-shard parallel interleaved Meta `fractional_q4` Safetensors + `assistant/` DFlash-2 + Shard-4 ViT-G/14 + stat-validated binary tokenizer cache (`5.44–5.68 s` cold boot `-37.8%`, `803 ms` ViT load, `27.7 GiB` with `kv_q8: true` / `24.9 GiB` with `kv_q8: false` at 1M-ctx, zero re-quantization drift, 100% GGUF backward-compatible); backported `libosmos v0.35.1` 0-ULP WMMA/attention hardening; zero-GPU-cost **Prompt Lookup** + **Hybrid Prompt Lookup × DFlash-2 Tree overlay** (`pl_overlay_tree`, 6..15-token historical matches overlaid at `0 ms` GPU cost); **exact descending-probability CDF sampler** + adaptive `DraftBackoff`; **EMA-gated `15↔31`-node cost-aware adaptive branching tree** (`fa_mg16_tree_kernel` 1–2 `MgTreeSlice` passes at identical `13,056 B` LDS + single-launch `mg_compact_kv_taps`, `OSMOS_TREE_EMA_GATE=4.5`, calibrated `T=1.0` `OSMOS_TREE_BIG_RATIO=1.165`, `0` extra VRAM, `80.6` greedy 31-node `+7.5%` / `90.1 tok/s` T=0.7, 100% SHA-256 / 0-ULP exact); **dynamic 164K session-aware FQ4 tile shortlist** + drafter micro-fusions (`fq4_df_conv_quant` + paired K/V seeding, `10.8 ms` draft); and **fused decode/verify Attention-to-FQ4**.
 
-### 4. Strix Halo Command Center v8.8.3 (`dashboard/`)
-- Adaptive Light/Dark + Bilingual (**English / 简体中文**) PyQt6 tray app & dashboard (`--show` flag opens the window directly without AppIndicator):
+### 4. Strix Halo Command Center v8.8.5 (`dashboard/`)
+- Adaptive Light/Dark + Bilingual (**English / 简体中文**) PyQt6 tray app & dashboard (`--show` flag opens the window directly without AppIndicator), supervised by **`services/systemd/strix-halo-dashboard.service`** with atomic `fcntl.flock` single-instance locking, bounded SVG icon caching, memoized `_set_pill` / `_set_btn_style`, persistent 1-worker `ThreadPoolExecutor`, and explicit menu child cleanup (`~140 MiB` steady RSS vs `997 MiB` previously):
   - Converged top-level tray menu (`Hardware & Power`, `AI Stack & Router`, `Network & System`) with **`1.52 ms`** zero-blocking menu open; optional Clash / NodeBabyLink integrations auto-hide cleanly when not installed on your machine.
   - Hardware page: asus-armoury TDP profiles, CPU Curve Optimizer undervolt, battery charge limit, 60/180Hz toggle (GNOME Mutter), RGB control, custom fan curve.
   - AI & Ops page + Maintenance Center: live telemetry for **Z13 Router (`:8082`)**, **Muse Glimmer 1.5 (`:8081`, Prometheus `/metrics`)**, **Qwen4-35B (`:8080`, `gufo`)**, **Jev NPU (`:52625`, FastFlowLM)**, and systemd services — plus live policy toggles, one-click self-tests, and independent battery AI guard.
@@ -101,8 +102,8 @@ flowchart LR
 ├── router/                         # z13-router v2.6.1 smart gateway + 38 integration test suites
 ├── services/                       # Qwen4 / Muse / Jev launch scripts & portable systemd units
 ├── system/                         # Flow Z13 system configs (amdgpu/memlock/udev/sysctl/sleep/pwrcfg/60-180Hz)
-├── patches/                        # libosmos v0.37.0 gfx1151 optimization & mixed-scheduler patch
-├── dashboard/                      # Strix Halo Command Center v8.8.3 (PyQt6 tray, telemetry & ops + unit tests)
+├── patches/                        # libosmos v0.37.1 gfx1151 optimization & mixed-scheduler patch
+├── dashboard/                      # Strix Halo Command Center v8.8.5 (PyQt6 tray, telemetry & ops + unit tests)
 ├── scripts/install.sh              # Modular installer (--system / --services / --dashboard / --all)
 └── THIRD_PARTY_NOTICES.md          # Preserved MIT / Apache-2.0 / ISC upstream attributions
 ```
@@ -113,8 +114,8 @@ flowchart LR
 
 Install these external runtimes separately under their own licenses before starting the full 3-model stack:
 
-- **`libosmos v0.37.0`** (Muse Glimmer 1.5 engine): https://github.com/mrsirg97-rgb/libosmos — clone `--branch v0.37.0` into `$OPS_DIR/libosmos/osmos-0.37.0`, apply `patches/libosmos-0.37.0-gfx1151-muse-glimmer.patch`, and build with ROCm (see [docs/LIBOSMOS-GFX1151-NOTES.md](docs/LIBOSMOS-GFX1151-NOTES.md)).
-- **`gufo` Docker runtime (`v0.44.0+`)** (Qwen4-35B-A3B fast lane): https://github.com/gufo-org (`ghcr.io/gufo-org/toolboxes/gufo-runtime:latest`) + Docker (`sudo usermod -aG docker,render,video $USER`).
+- **`libosmos v0.37.1`** (Muse Glimmer 1.5 engine): https://github.com/mrsirg97-rgb/libosmos — clone `--branch v0.37.1` into `$OPS_DIR/libosmos/osmos-0.37.1`, apply `patches/libosmos-0.37.1-gfx1151-muse-glimmer.patch`, and build with ROCm (see [docs/LIBOSMOS-GFX1151-NOTES.md](docs/LIBOSMOS-GFX1151-NOTES.md)).
+- **`gufo` Docker runtime (`v0.45.0+`)** (Qwen4-35B-A3B fast lane): https://github.com/gufo-org (`ghcr.io/gufo-org/toolboxes/gufo-runtime:latest`) + Docker (`sudo usermod -aG docker,render,video $USER`).
 - **FastFlowLM (`flm v1.0.17+`)** (XDNA2 NPU Jev router): https://github.com/FastFlowLM/FastFlowLM — then run `flm pull d1-omni:2b`.
 - **`z13ctl`** (optional, for ASUS TDP/undervolt/RGB/`pwrcfg`): https://github.com/dahui/z13ctl — run `sudo z13ctl setup` for non-root hardware access.
 - **Model weights** (download separately): Qwen4-35B-A3B (`UD-Q4_K_XL` + optional `DFlash2` & `mmproj-BF16`) into `~/models/gufo-models/qwen4-35b-a3b-q4/`, and Muse Glimmer 1.5 30B either as **Meta Official INT4 Safetensors** (`INT4/` + `assistant/`) into `~/models/muse-glimmer-1.5-int4/` *(recommended, auto-preferred)* or as GGUFs (`Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf` + `dflash-...` + `mmproj-...`) into `~/models/muse-glimmer-1.5-osmos/`.
@@ -170,7 +171,7 @@ curl -s http://127.0.0.1:8082/v1/chat/completions \
 
 - [ROG Flow Z13 (GZ302EA) Hardware & Linux Tuning Guide](docs/Z13-HARDWARE-TUNING.md)
 - [Heterogeneous AI Stack Architecture & 128GB Memory Budget](docs/AI-STACK-ARCHITECTURE.md)
-- [libosmos v0.37.0 gfx1151 Optimization & Patch Notes](docs/LIBOSMOS-GFX1151-NOTES.md)
+- [libosmos v0.37.1 gfx1151 Optimization & Patch Notes](docs/LIBOSMOS-GFX1151-NOTES.md)
 - [Third-Party Notices & Upstream Licenses](THIRD_PARTY_NOTICES.md)
 
 ## License

@@ -8,7 +8,7 @@
 set -euo pipefail
 
 REPO_ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
-CC_VERSION=$(tr -d '[:space:]' < "$REPO_ROOT/dashboard/VERSION" 2>/dev/null || echo "8.8.3")
+CC_VERSION=$(tr -d '[:space:]' < "$REPO_ROOT/dashboard/VERSION" 2>/dev/null || echo "8.8.5")
 OPS_DIR="${OPS_DIR:-$HOME/gufo-ops}"
 CC_DIR="${CC_DIR:-$HOME/command-center}"
 LOCAL_BIN="${LOCAL_BIN:-$HOME/.local/bin}"
@@ -241,8 +241,8 @@ PY
   command -v docker >/dev/null 2>&1 || missing+=("docker (for gufo Qwen4-35B-A3B)")
   command -v flm    >/dev/null 2>&1 || missing+=("flm / FastFlowLM (for XDNA2 NPU Jev)")
   command -v z13ctl >/dev/null 2>&1 || missing+=("z13ctl (optional, for pwrcfg & ASUS hardware control)")
-  if [[ ! -x "$OPS_DIR/libosmos/osmos-0.37.0/bin/osmos-api" || ! -x "$OPS_DIR/libosmos/osmos-0.37.0/bin/osmos-serve" ]]; then
-    missing+=("libosmos binaries (osmos-api & osmos-serve) at $OPS_DIR/libosmos/osmos-0.37.0/bin/")
+  if [[ ! -x "$OPS_DIR/libosmos/osmos-0.37.1/bin/osmos-api" || ! -x "$OPS_DIR/libosmos/osmos-0.37.1/bin/osmos-serve" ]]; then
+    missing+=("libosmos binaries (osmos-api & osmos-serve) at $OPS_DIR/libosmos/osmos-0.37.1/bin/")
   fi
   if [[ ${#missing[@]} -gt 0 ]]; then
     echo "    Optional/external runtimes not yet detected:"

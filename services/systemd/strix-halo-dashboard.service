@@ -1,0 +1,13 @@
+[Unit]
+Description=Strix Halo Command Center Tray Dashboard
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 %h/command-center/src/command_center.py
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=graphical-session.target

@@ -37,7 +37,7 @@ SOFTWARE.
 
 ## 2. `libosmos` (MIT License)
 
-`patches/libosmos-0.37.0-gfx1151-muse-glimmer.patch` is a unified patchset against upstream **libosmos v0.37.0**:
+`patches/libosmos-0.37.1-gfx1151-muse-glimmer.patch` is a unified patchset against upstream **libosmos v0.37.1**:
 
 - Upstream repository: https://github.com/mrsirg97-rgb/libosmos
 - License: MIT License

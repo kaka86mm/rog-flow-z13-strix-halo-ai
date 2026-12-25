@@ -1,10 +1,10 @@
-# `libosmos v0.37.0` gfx1151 (RDNA 3.5) Muse Glimmer 1.5 Optimization Patch Notes
+# `libosmos v0.37.1` gfx1151 (RDNA 3.5) Muse Glimmer 1.5 Optimization Patch Notes
 
-`patches/libosmos-0.37.0-gfx1151-muse-glimmer.patch` is a clean unified diff against upstream **`libosmos v0.37.0`** (`7ba3141`) targeting **Meta Muse Glimmer 1.5 (30B Dense hybrid SWA-2048 / Global-NoPE + DFlash-2 `B=16` + ViT-G/14 Vision, 1M context)** on **AMD Radeon 8060S (`gfx1151`, RDNA 3.5, 40 CUs)**.
+`patches/libosmos-0.37.1-gfx1151-muse-glimmer.patch` is a clean unified diff against upstream **`libosmos v0.37.1`** (`ec56a64`) targeting **Meta Muse Glimmer 1.5 (30B Dense hybrid SWA-2048 / Global-NoPE + DFlash-2 `B=16` + ViT-G/14 Vision, 1M context)** on **AMD Radeon 8060S (`gfx1151`, RDNA 3.5, 40 CUs)**.
 
-> **Rebased onto `libosmos v0.37.0` (2026-12)**: Preserves 100% of upstream `v0.34.0`–`v0.37.0` improvements — including **`v0.36.1`'s 27.9× W4A8 KLD accuracy fix** (`FQ4_ACT_GROUP=32` + quantized integer `xsum`, verified `mean_KLD=0.000402` vs `0.0112` on `v0.33.0`, `top1=16/16`), **4096-token Vision OCR** + PNG alpha compositing + Lanczos-3 + EXIF orientation (`v0.36.0`), **4-tier 128K+ prefill** (`v0.35.4`), zero-extra-VRAM W4A8 drafter activation carving, non-fsync pinned async DMA KV slots, and `--adapter` / `kCbQ4K` drafter support — while layering all of our unique `gfx1151` & Muse Glimmer 1.5 optimizations on top with **0 warnings, 0 target kernel spills, 0 leaked GPU bytes, and 100% 0-ULP determinism**.
+> **Rebased onto `libosmos v0.37.1` (2026-12)**: Preserves 100% of upstream `v0.34.0`–`v0.37.1` improvements — including **`v0.37.1`'s** `RN==2` deferred scales + coalesced `uint4` stores (`12 waves/SIMD`), burst GEN coalescing (`OSMOS_SAMPLE_MAX=576`), `cache_prompt: false` + **per-token SSE burst streaming**, `auto_stream_ngram`, unified `512T select_lanes_kernel` / `1024T conv_add_rms_wide_kernel`, single-pass checkpointing (`osmos_can_mark_back`), and GCC 15 `_FORTIFY_SOURCE=3` fixes, plus **`v0.36.1`'s 27.9× W4A8 KLD accuracy fix** (`FQ4_ACT_GROUP=32` + quantized integer `xsum`, verified `mean_KLD=0.000402` vs `0.0112` on `v0.33.0`, `top1=16/16`), **4096-token Vision OCR** + PNG alpha compositing + Lanczos-3 + EXIF orientation (`v0.36.0`), **4-tier 128K+ prefill** (`v0.35.4`), zero-extra-VRAM W4A8 drafter activation carving, non-fsync pinned async DMA KV slots, and `--adapter` / `kCbQ4K` drafter support — while layering all of our unique `gfx1151` & Muse Glimmer 1.5 optimizations on top (**including 2 new `fq4.hip` upgrades and Muse `S=3..4` `cum_min=0.30` refinement**) with **0 warnings, 0 spills across all 39 `fq4.o` kernels (`SCR=0`), 0 leaked GPU bytes, and 100% 0-ULP determinism**.
 >
-> **Note on `kv_tokens` & `kv_q8` sizing in `v0.37.0`**: When `kv_tokens` is omitted from `osmos.json`, `v0.37.0` auto-allocates `parallel × max_context` (`4 × 1M = 4M tokens = 16.25 GiB` in `Q4_1` or `27.6 GiB` in `Q8_0`). Setting `"kv_tokens": 1048576` (included in `services/scripts/osmos*.json.example`) keeps the shared 1M-token global KV pool at **`6.91 GiB`** with `"kv_q8": true` (`~27.7 GiB` total Muse footprint, default in `osmos-meta-int4.json.example` for `15.6×` lower Global KV KLD) or **`4.06 GiB`** with `"kv_q8": false` (`~24.9 GiB` total), ideal for dual-residency alongside `Qwen4-35B-A3B`.
+> **Note on `kv_tokens` & `kv_q8` sizing in `v0.37.1`**: When `kv_tokens` is omitted from `osmos.json`, `v0.37.1` auto-allocates `parallel × max_context` (`4 × 1M = 4M tokens = 16.25 GiB` in `Q4_1` or `27.6 GiB` in `Q8_0`). Setting `"kv_tokens": 1048576` (included in `services/scripts/osmos*.json.example`) keeps the shared 1M-token global KV pool at **`6.91 GiB`** with `"kv_q8": true` (`~27.7 GiB` total Muse footprint, default in `osmos-meta-int4.json.example` for `15.6×` lower Global KV KLD) or **`4.06 GiB`** with `"kv_q8": false` (`~24.9 GiB` total), ideal for dual-residency alongside `Qwen4-35B-A3B`.
 
 ---
 
@@ -58,7 +58,38 @@
    - **Hybrid Prompt Lookup × DFlash-2 Tree (`pl_overlay_tree`, opt-out `OSMOS_NO_HYBRID_TREE=1`)**: Overlays short 6..15-token historical matches (below pure Prompt Lookup's 12-token threshold) directly onto DFlash-2's branching tree at `0 ms` GPU cost inside the active verify tier (`16` or `32`), protecting top-8 DFlash-2 nodes + ancestor path and removing only childless tail leaves to preserve strict topological order; arms `pl.resume` via `pl_observe` when an overlaid branch wins. Fixed-seed (`seed=42`) 5-way HTTP sweep confirmed `100%` character-exact output parity across all 5 configs (`15_nohyb`, `15_hyb`, `31_r1.25/1.35/1.45`) and `+3.3%` on `code_greedy` (`15_hyb` `46.4` vs `15_nohyb` `44.9 tok/s`).
    - **`kv_q8: true` (`Q8_0` Global KV) Live HTTP A/B**: Enabling `"kv_q8": true` in `osmos.json` costs only **`+2.84 GiB`** GPU memory at full 1M context (`63.76 → 66.60 GiB`, KV pool `4.06 → 6.91 GiB`, `36.73 GiB` RAM still free) and `~2.5%` cold prefill at 60W (`512.4 → 499.4 tok/s`, fully offset to **`557.0 tok/s`** at `75/90/93W + CO -25`), while reducing Global KV quantization KLD **`15.6×`** (`0.008196 → 0.000526`, `top1=16/16`). Enabled by default in `services/scripts/osmos-meta-int4.json.example` (flip to `"kv_q8": false` if running on 64GB systems or prioritizing minimum VRAM).
 
-### `libosmos v0.37.0` (Optimized `gs=32` `RM=2` + EMA-Gated `15↔31` Hybrid Tree) vs `v0.33.0` Equal-Thermal Live A/B (ROG Flow Z13, Native Meta INT4, 1M Context)
+### 9. `libosmos v0.37.1` Rebase, Two New `gfx1151` `fq4.hip` Upgrades & Muse `S=3..4` Floor Tuning (`kernels/fq4.hip`, `tools/serve/round_plan.c`)
+
+- **`fq4_wmma_blds_m16_kernel<4,4>` (`M=2..16`, 15-node verify across 48 layers + 202K `lm_head`)**: Deferred `d0..dm1` scale loads into `if (is_blk_end)` and added a zero-extra-LDS union-LDS (`float out[16][NW * kTile]`) coalesced `float4` global store epilogue (`VGPR 120 → 103`, **`12 → 14 waves/SIMD`**, `LDS=5040 B`, `SCR=0`, `TILE_LIST` `VGPR=101`; verified 0-ULP in `test_fq4_gpu` including non-64-aligned `rows=32/48` `cta_tiles < 4` canary checks).
+- **`fq4_gate_up_swiglu_split_rm2<32>` (`M>64`, 1-pass `gs=32 RM=2` prefill FFN)**: Replaced 16 scalar byte stores with register-packed `osmos_shfl_xor_u32` + `osmos_perm` coalesced `uint4` 16-byte stores (`VGPR=192, LDS=18992 B, SCR=0`, 0 extra LDS, 0-ULP exact).
+- **Upstream `v0.37.1` (`b615b36`) `RN==2` Occupancy**: `fq4_wmma_blds_kernel<2,4,8>` (`VGPR 144 → 128`, `10 → 12 waves/SIMD`, `SCR=0`) and `fq4_gate_up_swiglu_split<2,4,16>` (`VGPR 134 → 120`, `10 → 12 waves/SIMD`, `SCR=0`).
+- **Muse `S=3..4` `draft_cum` Refinement (`tools/serve/round_plan.c`)**: Passing `m->sv->discrete || m->sv->is_muse` keeps `S=1` (`0.0`) and `S=2` (`0.001`, inside the `M<=32` 12-wave sweet spot) while keeping Muse `S=3..8` at `0.30` (leaving `include/osmos/run/draft.h` and `test_draft.c` untouched). Restores and beats `v0.37.0` `S=4` concurrent throughput (`139.1 → 154.1 tok/s`, **`+10.8%`** vs upstream `0.001` default, **`+6.9%`** vs `v0.37.0`'s `144.2 tok/s`).
+
+#### `fq4.o` ISA Audit (`gfx1151`, `llvm-readelf --notes`, 39/39 kernels `SCR=0`)
+
+| Kernel | VGPR | SGPR | LDS (B) | SCR | Waves/SIMD |
+|---|---:|---:|---:|---:|---:|
+| `fq4_wmma_blds_m16_kernel<4,4,0,0>` | **103** (was 120) | 34 | 5040 | **0** | **14** (was 12) |
+| `fq4_wmma_blds_m16_kernel<4,4,0,1>` (`TILE_LIST`) | **101** | 31 | 5040 | **0** | **14** |
+| `fq4_wmma_blds_kernel<2,4,8>` (`M=17..32`) | **128** (was 144) | 33 | 9776 | **0** | **12** (was 10) |
+| `fq4_gate_up_swiglu_split<2,4,16>` (`M=17..32`) | **120** (was 134) | 38 | 9776 | **0** | **12** (was 10) |
+| `fq4_gate_up_swiglu_split_rm2<32>` (`M>64`, `uint4`) | **192** | 42 | 18992 | **0** | **8** |
+
+#### Equal-Thermal HTTP A/B: `osmos-0.37.1+opt` vs `osmos-0.37.0` (ROG Flow Z13, `ai-75w-uv25`, `kv_q8: true`, `edge 50.0°C / Tctl 52.8°C`)
+
+| Workload | `osmos-0.37.0` | **`osmos-0.37.1 + opt`** | Delta |
+|---|---:|---:|---|
+| **`prefill_13k` (18,133 tok)** | `552.6 tok/s` (`32.814 s`) | **`554.6 tok/s`** (`32.696 s`) | **`+0.4%`** |
+| **`prefill_2k` (2,881 tok)** | `556.3 tok/s` (`5.178 s`) | **`558.4 tok/s`** (`5.159 s`) | **`+0.4%`** |
+| **`code_edit` decode (256 tok)** | `101.0 tok/s` (`57` chunks) | **`102.3 tok/s`** (`253` chunks) | **`+1.3%`** |
+| **`json_reason` decode (256 tok)** | `49.8 tok/s` (`84` chunks) | **`60.0 tok/s`** (`253` chunks) | **`+20.5%`** |
+| **`zh_prose` decode (256 tok)** | `59.7 tok/s` (`54` chunks) | **`70.6 tok/s`** (`253` chunks) | **`+18.3%`** |
+| **`s4_concur` (3-run avg, `4×192 tok`)** | `144.2 tok/s` (`cum=0.30`) | **`154.1 tok/s`** (`[154.0, 158.3, 149.9]`, `muse S=3..4 cum=0.30`) | **`+6.9%`** (`+10.8%` vs `0.001` default `139.1`) |
+| **`sse_cadence` (128 tok)** | `18` chunks (`ratio 0.14`) | **`125` chunks (`ratio 0.98`)** | **`7.0×` smoother** |
+| **`cache_prompt: false`** | ignored (`138 reused`) | **`0 reused (none)`** × 2 | verified |
+| **GTT Used (co-resident)** | `65.06 GiB` | **`65.05 GiB`** | `-0.01 GiB` |
+
+### Historical `libosmos v0.37.0` (`gs=32` `RM=2` + EMA-Gated `15↔31` Hybrid Tree) vs `v0.33.0` Equal-Thermal Live A/B (Native Meta INT4, 1M Context)
 
 | Metric / Workload | `osmos-0.33.0` (`gs=256`, `73→84°C`, `71.9W`) | `osmos-0.37.0` Pre-RM2 (`gs=32`, `82→83°C`, `67.7W`) | **`osmos-0.37.0` + `RM=2` + Hybrid `15↔31`** (`gs=32`, `kv_q8=false`) | Delta / Verification |
 |---|---:|---:|---:|---|
@@ -126,14 +157,14 @@
 ## How to Apply & Build
 
 ```bash
-# Clone upstream libosmos v0.37.0 WITH submodules (required for third_party/libevt)
-# Recommended location for osmos-muse-glimmer-1.5.sh: $OPS_DIR/libosmos/osmos-0.37.0 (default ~/gufo-ops/libosmos/osmos-0.37.0)
+# Clone upstream libosmos v0.37.1 WITH submodules (required for third_party/libevt)
+# Recommended location for osmos-muse-glimmer-1.5.sh: $OPS_DIR/libosmos/osmos-0.37.1 (default ~/gufo-ops/libosmos/osmos-0.37.1)
 mkdir -p ~/gufo-ops/libosmos && cd ~/gufo-ops/libosmos
-git clone --recurse-submodules --branch v0.37.0 https://github.com/mrsirg97-rgb/libosmos osmos-0.37.0
-cd osmos-0.37.0
+git clone --recurse-submodules --branch v0.37.1 https://github.com/mrsirg97-rgb/libosmos osmos-0.37.1
+cd osmos-0.37.1
 
 # Apply the gfx1151 optimization patch
-patch -p1 < /path/to/rog-flow-z13-strix-halo-ai/patches/libosmos-0.37.0-gfx1151-muse-glimmer.patch
+patch -p1 < /path/to/rog-flow-z13-strix-halo-ai/patches/libosmos-0.37.1-gfx1151-muse-glimmer.patch
 
 # Build with ROCm (gfx1151, -O3 kernels, -Wall -Werror)
 # If using a vendored ROCm tree, pass ROCM=/path/to/rocm-root and DEVICE_LIB_PATH=$ROCM/lib/llvm/amdgcn/bitcode (do NOT export HIP_PATH)

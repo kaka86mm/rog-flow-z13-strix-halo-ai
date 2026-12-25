@@ -1,5 +1,5 @@
 """
-Shared Dual-Theme Design System & Vector Icons for Strix Halo Command Center (v8.8.3)
+Shared Dual-Theme Design System & Vector Icons for Strix Halo Command Center (v8.8.5)
 Automatically follows system Light / Dark appearance (GNOME gsettings + XDG Portal + Qt StyleHints).
 """
 import subprocess
@@ -381,10 +381,23 @@ def icon_color(role, mode="dark"):
     }.get(role, p["icon_muted"])
 
 
+_SVG_ICON_CACHE = {}
+_SVG_ICON_CACHE_MAX = 256
+
+
+def clear_svg_icon_cache():
+    """Clear the bounded SVG QIcon render cache."""
+    _SVG_ICON_CACHE.clear()
+
+
 def svg_icon(name, color="#94A3B8", size=14):
-    """Render a crisp 2x HiDPI stroke SVG QIcon on the fly."""
+    """Render a crisp 2x HiDPI stroke SVG QIcon on the fly with bounded caching."""
     if QSvgRenderer is None or name not in _SVG_PATHS:
         return QIcon()
+    key = (name, color, size)
+    cached = _SVG_ICON_CACHE.get(key)
+    if cached is not None:
+        return cached
     svg = (
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{size}" height="{size}" '
         f'viewBox="0 0 24 24" fill="none" stroke="{color}" '
@@ -399,7 +412,11 @@ def svg_icon(name, color="#94A3B8", size=14):
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
     renderer.render(painter, QRectF(0.0, 0.0, float(size), float(size)))
     painter.end()
-    return QIcon(pm)
+    icon = QIcon(pm)
+    if len(_SVG_ICON_CACHE) >= _SVG_ICON_CACHE_MAX:
+        _SVG_ICON_CACHE.clear()
+    _SVG_ICON_CACHE[key] = icon
+    return icon
 
 
 def set_themed_icon(btn, icon_name, role="muted", size=12, mode="dark"):
@@ -418,18 +435,24 @@ def retheme_icons(root_widget, mode="dark"):
             eff_role = "dim" if not btn.isEnabled() else role
             btn.setIcon(svg_icon(name, icon_color(eff_role, mode), size))
             btn.setIconSize(QSize(size, size))
+            btn._last_btn_style = None
 
 
 def _set_btn_style(btn, obj_name, enabled, icon_name, active_role, icon_size, mode):
-    """Apply objectName, enabled state, cursor, and themed icon in one atomic step."""
-    btn.setEnabled(enabled)
-    btn.setCursor(Qt.CursorShape.PointingHandCursor if enabled else Qt.CursorShape.ArrowCursor)
+    """Apply objectName, enabled state, cursor, and themed icon in one atomic step (memoized)."""
+    en = bool(enabled)
+    key = (obj_name, en, icon_name, active_role, icon_size, mode)
+    if getattr(btn, "_last_btn_style", None) == key:
+        return
+    btn._last_btn_style = key
+    btn.setEnabled(en)
+    btn.setCursor(Qt.CursorShape.PointingHandCursor if en else Qt.CursorShape.ArrowCursor)
     if btn.objectName() != obj_name:
         btn.setObjectName(obj_name)
         btn.style().unpolish(btn)
         btn.style().polish(btn)
     btn._icon_spec = (icon_name, active_role, icon_size)
-    eff_role = active_role if enabled else "dim"
+    eff_role = active_role if en else "dim"
     btn.setIcon(svg_icon(icon_name, icon_color(eff_role, mode), icon_size))
     btn.setIconSize(QSize(icon_size, icon_size))
 

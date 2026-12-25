@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
 """
-Strix Halo Command Center — Precision Adaptive Edition (v8.8.3)
+Strix Halo Command Center — Precision Adaptive Edition (v8.8.5)
 Unified Dashboard and System Tray Controller for ASUS ROG Flow Z13 (GZ302EA).
 Native z13ctl (asus-armoury) + gufo DFlash2 + libosmos Muse + Ops Maintenance +
 Auto System Light/Dark Theme + Live Bilingual (简体中文 / English) UI.
 """
+import fcntl
 import os
 import signal
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Thread
 
@@ -57,6 +59,7 @@ from modules.rgb_controller import RGBController
 from modules.ui_theme import (
     SystemThemeWatcher,
     _set_btn_style,
+    clear_svg_icon_cache,
     detect_system_theme,
     get_dashboard_qss,
     get_dialog_qss,
@@ -75,7 +78,7 @@ def _load_version():
             return v
     except Exception:
         pass
-    return "8.8.3"
+    return "8.8.5"
 
 
 TRAY_ICON_SIZE = 24
@@ -130,10 +133,16 @@ def _fmt_duration(secs):
 
 
 def _set_pill(lbl, text, state):
-    lbl.setText(text)
-    lbl.setProperty("state", state)
-    lbl.style().unpolish(lbl)
-    lbl.style().polish(lbl)
+    key = (text, state)
+    if getattr(lbl, "_last_pill_state", None) == key:
+        return
+    lbl._last_pill_state = key
+    if lbl.text() != text:
+        lbl.setText(text)
+    if lbl.property("state") != state:
+        lbl.setProperty("state", state)
+        lbl.style().unpolish(lbl)
+        lbl.style().polish(lbl)
 
 
 def _icon_btn(text, obj_name="action_btn", icon_name=None, role="muted", height=26, checkable=False, mode="dark"):
@@ -1876,7 +1885,9 @@ class CommandCenterApp(QSystemTrayIcon):
         )
         self.theme_watcher.changed.connect(self.dashboard.apply_theme)
         self.dashboard._llm_action_relay.done.connect(lambda _: self._trigger_bg_refresh(force=True))
+        self._bg_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="cc-bg")
         self.app.aboutToQuit.connect(self.theme_watcher.stop)
+        self.app.aboutToQuit.connect(self._cleanup_resources)
 
         self._bg_busy = False
         self._last_bg_ts = 0.0
@@ -1943,8 +1954,19 @@ class CommandCenterApp(QSystemTrayIcon):
                 _safe_emit(self._force_refresh_relay, "done", True)
         Thread(target=work, daemon=True).start()
 
+    def _cleanup_resources(self):
+        try:
+            self._bg_pool.shutdown(wait=False, cancel_futures=True)
+        except Exception:
+            pass
+        clear_svg_icon_cache()
+
     def setup_menu(self):
         self.menu.clear()
+        for child in list(self.menu.children()):
+            if isinstance(child, (QMenu, QActionGroup)):
+                child.setParent(None)
+                child.deleteLater()
         power_available = self.power.available
         hw = self._hw_cache
         rgb_available = bool(hw.get("rgb_avail", self.rgb.is_available()))
@@ -2375,7 +2397,10 @@ class CommandCenterApp(QSystemTrayIcon):
             except Exception:
                 _safe_emit(self._bg_relay, "got", {})
 
-        Thread(target=work, daemon=True).start()
+        try:
+            self._bg_pool.submit(work)
+        except Exception:
+            self._bg_busy = False
 
     def _apply_bg_refresh(self, info):
         self._bg_busy = False
@@ -2405,23 +2430,51 @@ class CommandCenterApp(QSystemTrayIcon):
             pass
 
 
+def _acquire_instance_lock(lock_path):
+    """Atomically acquire a non-blocking single-instance flock.
+
+    Returns the open file object on success (caller MUST keep it alive until exit),
+    or None if another instance already holds the lock.
+    """
+    fh = open(lock_path, "a+")
+    try:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        fh.close()
+        return None
+    fh.seek(0)
+    fh.truncate()
+    fh.write(f"{os.getpid()}\n")
+    fh.flush()
+    return fh
+
+
 def main():
     show_window = "--show" in sys.argv[1:]
     app = QApplication(sys.argv)
     signal.signal(signal.SIGINT, signal.SIG_DFL)
 
-    # Single-instance guard: clicking the launcher raises the running dashboard instead of duplicating the tray
+    # Single-instance guard: atomic flock eliminates boot-time TOCTOU races on QLocalServer.removeServer()
     instance_server = None
     sock_name = f"strix-halo-command-center-{os.getuid()}"
+    runtime_dir = Path(os.environ.get("XDG_RUNTIME_DIR") or "/tmp")
+    lock_fh = _acquire_instance_lock(runtime_dir / f"{sock_name}.lock")
+    if lock_fh is None:
+        if QLocalSocket is not None:
+            for _ in range(5):
+                probe = QLocalSocket()
+                probe.connectToServer(sock_name)
+                if probe.waitForConnected(200):
+                    probe.write(b"show\n" if show_window else b"ping\n")
+                    probe.flush()
+                    probe.waitForBytesWritten(200)
+                    probe.disconnectFromServer()
+                    break
+                time.sleep(0.1)
+        sys.exit(0)
+    app.aboutToQuit.connect(lock_fh.close)
+
     if QLocalSocket is not None and QLocalServer is not None:
-        probe = QLocalSocket()
-        probe.connectToServer(sock_name)
-        if probe.waitForConnected(250):
-            probe.write(b"show\n" if show_window else b"ping\n")
-            probe.flush()
-            probe.waitForBytesWritten(250)
-            probe.disconnectFromServer()
-            sys.exit(0)
         QLocalServer.removeServer(sock_name)
         instance_server = QLocalServer()
         instance_server.listen(sock_name)

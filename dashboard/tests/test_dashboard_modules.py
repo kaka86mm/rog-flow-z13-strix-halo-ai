@@ -268,6 +268,59 @@ class TestMuseSlotsDirResolution(unittest.TestCase):
             rc.ENV_FILE = ef
             self.assertEqual(rc._port(), 8282)
 
+    def test_svg_icon_cache_and_memoized_helpers(self):
+        from PyQt6.QtWidgets import QApplication, QLabel, QPushButton
+        from modules.ui_theme import _SVG_ICON_CACHE, _set_btn_style, clear_svg_icon_cache, svg_icon
+        from command_center import _set_pill
+
+        app = QApplication.instance() or QApplication([])
+        _ = app
+        clear_svg_icon_cache()
+        ic1 = svg_icon("zap", "#34D399", 14)
+        ic2 = svg_icon("zap", "#34D399", 14)
+        self.assertIs(ic1, ic2)
+        self.assertEqual(len(_SVG_ICON_CACHE), 1)
+        ic3 = svg_icon("zap", "#F43F5E", 14)
+        self.assertIsNot(ic1, ic3)
+        self.assertEqual(len(_SVG_ICON_CACHE), 2)
+        clear_svg_icon_cache()
+        self.assertEqual(len(_SVG_ICON_CACHE), 0)
+
+        lbl = QLabel()
+        _set_pill(lbl, "Online", "serving")
+        with mock.patch.object(lbl, "setText", wraps=lbl.setText) as m_txt, \
+             mock.patch.object(lbl, "setProperty", wraps=lbl.setProperty) as m_prop:
+            _set_pill(lbl, "Online", "serving")
+            m_txt.assert_not_called()
+            m_prop.assert_not_called()
+            _set_pill(lbl, "Stopped", "stopped")
+            m_txt.assert_called_once_with("Stopped")
+            m_prop.assert_called_once_with("state", "stopped")
+
+        btn = QPushButton("Test")
+        _set_btn_style(btn, "emerald_btn", True, "play", "emerald", 11, "dark")
+        with mock.patch.object(btn, "setIcon", wraps=btn.setIcon) as m_ic:
+            _set_btn_style(btn, "emerald_btn", True, "play", "emerald", 11, "dark")
+            m_ic.assert_not_called()
+            _set_btn_style(btn, "emerald_btn", True, "play", "emerald", 11, "light")
+            m_ic.assert_called_once()
+
+    def test_single_instance_flock_rejects_second_holder(self):
+        from command_center import _acquire_instance_lock
+
+        with tempfile.TemporaryDirectory() as td:
+            lp = Path(td) / "cc.lock"
+            fh1 = _acquire_instance_lock(lp)
+            self.assertIsNotNone(fh1)
+            try:
+                fh2 = _acquire_instance_lock(lp)
+                self.assertIsNone(fh2)
+            finally:
+                fh1.close()
+            fh3 = _acquire_instance_lock(lp)
+            self.assertIsNotNone(fh3)
+            fh3.close()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -1183,7 +1183,7 @@ class MuseController:
             "context_length": 1048576,
             "reuse_hits": 0,
             "loop_stuck": 0,
-            "version": "0.37.0",
+            "version": "0.37.1",
             "uptime_secs": None,
         }
         if not text:
@@ -1279,7 +1279,7 @@ class MuseController:
             "state": state,
             "model": "glimmer_1_5",
             "port": port,
-            "version": metrics.get("version", "0.37.0"),
+            "version": metrics.get("version", "0.37.1"),
             "context_length": metrics.get("context_length", 1048576),
             "running": metrics.get("running", 0),
             "prefill_tokens": pt,

@@ -1,5 +1,5 @@
 diff --git a/Makefile b/Makefile
-index 8232cd5..2858c24 100644
+index 8232cd5b..2858c248 100644
 --- a/Makefile
 +++ b/Makefile
 @@ -106,7 +106,7 @@ $(HIP_OBJS): CFLAGS += -I$(ROCM)/include -D__HIP_PLATFORM_AMD__ -Isrc/run -I$(KE
@@ -12,7 +12,7 @@ index 8232cd5..2858c24 100644
  $(OBJ_DIR)/%.o: $(SRC_DIR)/%.c
  	@mkdir -p $(dir $@)
 diff --git a/include/osmos/dflash/dflash_core.h b/include/osmos/dflash/dflash_core.h
-index e1eacd5..97cb9fb 100644
+index e1eacd5e..97cb9fb7 100644
 --- a/include/osmos/dflash/dflash_core.h
 +++ b/include/osmos/dflash/dflash_core.h
 @@ -12,6 +12,7 @@
@@ -90,7 +90,7 @@ index e1eacd5..97cb9fb 100644
  /* Standard DfBatchCtx bridge shared by families using DfStdHost + OverflowFlag + stream busy flag (LFM3, MC5, MG,
     Ink2): eliminates per-family make_host / ovf_hit / settle_ovf / reset_ovf / cleanup_err / next_gen boilerplate */
 diff --git a/include/osmos/gpu/attn_core.h b/include/osmos/gpu/attn_core.h
-index d9eb151..3ceb1cc 100644
+index d9eb151a..3ceb1cc7 100644
 --- a/include/osmos/gpu/attn_core.h
 +++ b/include/osmos/gpu/attn_core.h
 @@ -118,6 +118,7 @@ typedef struct AttnCoreDesc
@@ -127,7 +127,7 @@ index d9eb151..3ceb1cc 100644
  /* Device-control-table Muse-Glimmer GQA-16 dispatch for CUDA Graph capture/replay (0-ULP identical to run_many). */
  typedef struct AttnMg16Ctrl
 diff --git a/include/osmos/gpu/fq4.h b/include/osmos/gpu/fq4.h
-index 8b4fd38..3b01f83 100644
+index 8b4fd386..3b01f83e 100644
 --- a/include/osmos/gpu/fq4.h
 +++ b/include/osmos/gpu/fq4.h
 @@ -65,6 +65,15 @@ bool fq4_check_q4k(const void *q4k, uint32_t rows, uint32_t cols, int32_t *unifo
@@ -205,7 +205,7 @@ index 8b4fd38..3b01f83 100644
  }
  #endif
 diff --git a/include/osmos/gpu/ops.h b/include/osmos/gpu/ops.h
-index 0df8624..9f9ffd1 100644
+index 0df86241..9f9ffd1a 100644
 --- a/include/osmos/gpu/ops.h
 +++ b/include/osmos/gpu/ops.h
 @@ -261,6 +261,8 @@ bool ops_argmax(const float *x, uint32_t n, uint32_t rows, uint32_t stride, int3
@@ -218,7 +218,7 @@ index 0df8624..9f9ffd1 100644
  bool ops_sample(const float *x, uint32_t n, float temperature, float top_p, uint32_t top_k, float min_p, float u,
                  int32_t *out, void *stream);
 diff --git a/include/osmos/gpu/q4x_ops.h b/include/osmos/gpu/q4x_ops.h
-index 2cf9b17..22202d8 100644
+index 2cf9b179..22202d85 100644
 --- a/include/osmos/gpu/q4x_ops.h
 +++ b/include/osmos/gpu/q4x_ops.h
 @@ -444,6 +444,23 @@ uint64_t q4x_df_topk_scratch(uint32_t rows);
@@ -262,7 +262,7 @@ index 2cf9b17..22202d8 100644
  #endif
  
 diff --git a/include/osmos/gpu/vit_ops.h b/include/osmos/gpu/vit_ops.h
-index 53c78b0..b2f9cc9 100644
+index 53c78b01..b2f9cc91 100644
 --- a/include/osmos/gpu/vit_ops.h
 +++ b/include/osmos/gpu/vit_ops.h
 @@ -56,18 +56,25 @@ bool vit_qkv_rope(const float *qkv, const float *b, uint32_t n, uint32_t n_pad,
@@ -314,7 +314,7 @@ index 53c78b0..b2f9cc9 100644
  bool vit_attn_windows(const void *q16, const void *k16, const void *vt16, uint32_t n, uint32_t n_pad, uint32_t heads,
                        uint32_t head_dim, float scale, const int32_t *win_lo, const int32_t *win_hi, void *x16,
 diff --git a/include/osmos/lfm3/forward.h b/include/osmos/lfm3/forward.h
-index d229fb8..5c6a3a0 100644
+index d229fb86..5c6a3a08 100644
 --- a/include/osmos/lfm3/forward.h
 +++ b/include/osmos/lfm3/forward.h
 @@ -175,6 +175,8 @@ bool lfm3_seq_prompt(Lfm3Seq *s, uint32_t end);
@@ -327,7 +327,7 @@ index d229fb8..5c6a3a0 100644
  void lfm3_seq_fail(Lfm3Seq *s);
  /* a 64-bit key of what a saved state depends on (its format, the geometry, the ring, the model's file) */
 diff --git a/include/osmos/mg/forward.h b/include/osmos/mg/forward.h
-index 623c8c0..5358e9f 100644
+index 623c8c03..5358e9f7 100644
 --- a/include/osmos/mg/forward.h
 +++ b/include/osmos/mg/forward.h
 @@ -92,6 +92,10 @@ bool mg_step_runs(MgForward *f, MgSeq *const *seqs, const uint32_t *lens, uint32
@@ -359,7 +359,7 @@ index 623c8c0..5358e9f 100644
  /* Full sequence state serialization (Global KV + SWA rings) and prefix-cache marks */
  uint64_t mg_seq_state_bytes(const MgSeq *s);
 diff --git a/include/osmos/model/gguf.h b/include/osmos/model/gguf.h
-index c1548b7..1498a5d 100644
+index c1548b7f..1498a5df 100644
 --- a/include/osmos/model/gguf.h
 +++ b/include/osmos/model/gguf.h
 @@ -53,6 +53,8 @@ typedef struct GgufTensor
@@ -381,7 +381,7 @@ index c1548b7..1498a5d 100644
  Gguf *gguf_create(const char *path, char err[OSMOS_ERR]);
 diff --git a/include/osmos/model/meta_int4.h b/include/osmos/model/meta_int4.h
 new file mode 100644
-index 0000000..47cd772
+index 00000000..47cd7722
 --- /dev/null
 +++ b/include/osmos/model/meta_int4.h
 @@ -0,0 +1,78 @@
@@ -464,18 +464,18 @@ index 0000000..47cd772
 +
 +#endif
 diff --git a/include/osmos/run/engine.h b/include/osmos/run/engine.h
-index 7aedbcf..e90b77a 100644
+index b766cfb2..5ec0f65e 100644
 --- a/include/osmos/run/engine.h
 +++ b/include/osmos/run/engine.h
-@@ -54,6 +54,7 @@ typedef struct OsmosFacts
-   uint32_t read_batch_cap;        /* max tokens in a multi-lane batched prefill when drafting (0: no extra cap) */
+@@ -55,6 +55,7 @@ typedef struct OsmosFacts
    uint32_t n_layers;              /* transformer block count (for adapter validation & extraction) */
    uint32_t d_model;               /* residual stream width n_embd (always populated across every family) */
+   uint64_t engram_bytes;          /* optional Qwen4 Engram table bytes eligible for resident/SSD-streamed placement */
 +  uint64_t kv_q8_page_bytes;      /* bytes per KV_PAGE_TOKENS shared KV pool page under --kv-q8 (0 if same/unused) */
  } OsmosFacts;
  
  typedef struct OsmosOptions
-@@ -253,6 +254,8 @@ bool osmos_sample_batch(Osmos *e, uint32_t row0, uint32_t rows, const OsmosSampl
+@@ -255,6 +256,8 @@ bool osmos_sample_batch(Osmos *e, uint32_t row0, uint32_t rows, const OsmosSampl
     (0-ULP identical to calling osmos_sample_batch per lane) */
  bool osmos_sample_rows(Osmos *e, uint32_t row0, uint32_t rows, const OsmosSampling *s, const uint64_t *seeds,
                         const uint64_t *pos, int32_t *ids, char err[OSMOS_ERR]);
@@ -484,7 +484,7 @@ index 7aedbcf..e90b77a 100644
  bool osmos_sample_except(Osmos *e, uint32_t row, const OsmosSampling *s, uint64_t position, const int32_t *except,
                           uint32_t n, int32_t *id, char err[OSMOS_ERR]);
  
-@@ -275,6 +278,8 @@ bool oseq_load_from(OsmosSeq *s, uint64_t bytes, StateSource src, void *ctx, cha
+@@ -278,6 +281,8 @@ bool oseq_load_from(OsmosSeq *s, uint64_t bytes, StateSource src, void *ctx, cha
  
  uint32_t osmos_block(const Osmos *e);
  bool oseq_draft_ready(const OsmosSeq *s);
@@ -493,7 +493,7 @@ index 7aedbcf..e90b77a 100644
  bool oseq_seed(OsmosSeq *s, int32_t from, int32_t to, char err[OSMOS_ERR]);
  bool oseq_seed_all(OsmosSeq *const *s, const int32_t *from, const int32_t *to, uint32_t n, char err[OSMOS_ERR]);
  int oseq_draft(OsmosSeq *s, int32_t y, float conf_min, float cum_min, int32_t drafts[OSMOS_MAX_BLOCK],
-@@ -282,6 +287,26 @@ int oseq_draft(OsmosSeq *s, int32_t y, float conf_min, float cum_min, int32_t dr
+@@ -285,6 +290,26 @@ int oseq_draft(OsmosSeq *s, int32_t y, float conf_min, float cum_min, int32_t dr
  bool oseq_draft_all(OsmosSeq *const *s, const int32_t *y, uint32_t n, float conf_min, float cum_min,
                      int32_t (*drafts)[OSMOS_MAX_BLOCK], float (*conf)[OSMOS_MAX_BLOCK], int *counts,
                      char err[OSMOS_ERR]);
@@ -521,7 +521,7 @@ index 7aedbcf..e90b77a 100644
  #endif
  
 diff --git a/kernels/attn_core.hip b/kernels/attn_core.hip
-index 0434eeb..410795b 100644
+index 0434eeba..410795b7 100644
 --- a/kernels/attn_core.hip
 +++ b/kernels/attn_core.hip
 @@ -329,11 +329,12 @@ bool draft_launch(const AttnCore& c, const AttnStep& s, hipStream_t stream) {
@@ -603,7 +603,7 @@ index 0434eeb..410795b 100644
    if (!c || !steps || !n_steps) return false;
    if (n_steps == 1) return attn_core_run(c, &steps[0], stream);
 diff --git a/kernels/attn_core_draft_g16.h b/kernels/attn_core_draft_g16.h
-index 2d51ec3..82dea22 100644
+index 2d51ec39..82dea223 100644
 --- a/kernels/attn_core_draft_g16.h
 +++ b/kernels/attn_core_draft_g16.h
 @@ -32,6 +32,9 @@ using attn_g16::Alpha;
@@ -844,7 +844,7 @@ index 2d51ec3..82dea22 100644
          for (uint32_t j = 0; j < nq; j++)
            merges[n_mrg++] = {stp.out ? stp.out + (uint64_t) (q0 + j) * qs : nullptr, stp.x16, stp.overflow,
 diff --git a/kernels/attn_core_mg16.h b/kernels/attn_core_mg16.h
-index 61832e4..d608c1a 100644
+index 61832e4b..d608c1a5 100644
 --- a/kernels/attn_core_mg16.h
 +++ b/kernels/attn_core_mg16.h
 @@ -5,6 +5,7 @@
@@ -2950,7 +2950,7 @@ index 61832e4..d608c1a 100644
  
  }  // namespace attn_mg16
 diff --git a/kernels/attn_g16_common.h b/kernels/attn_g16_common.h
-index 0cc27d8..e60ae0e 100644
+index 0cc27d86..e60ae0e4 100644
 --- a/kernels/attn_g16_common.h
 +++ b/kernels/attn_g16_common.h
 @@ -103,6 +103,32 @@ __device__ inline void pv_accum16(const _Float16* vt, osmos_fb pb, const Alpha&
@@ -2987,7 +2987,7 @@ index 0cc27d8..e60ae0e 100644
                                         uint32_t hrow, uint32_t hf, uint32_t chunk_base, uint32_t nc, uint32_t chunk,
                                         const SoftmaxState& st, const f8 o[kCols]) {
 diff --git a/kernels/fq4.hip b/kernels/fq4.hip
-index 12ec0fa..3ac0c8d 100644
+index c4b05e05..bf678b58 100644
 --- a/kernels/fq4.hip
 +++ b/kernels/fq4.hip
 @@ -109,6 +109,87 @@ __global__ __launch_bounds__(256) void repack_q4k_kernel(const uint8_t* __restri
@@ -3162,7 +3162,7 @@ index 12ec0fa..3ac0c8d 100644
    }
  }
  
-@@ -485,11 +602,12 @@ __global__ __launch_bounds__(128) void fq4_sudot4_kernel(MultiSpec ms, uint32_t
+@@ -485,19 +602,25 @@ __global__ __launch_bounds__(128) void fq4_sudot4_kernel(MultiSpec ms, uint32_t
  // M = 2..16: 4-wave double-buffered B-in-LDS + VMEM-FIFO 4-subblock weight burst (5.0 KB LDS, 0 spills, +32% on down/out).
  // M > 16: 8-wave double-buffered B-in-LDS (RN=2 or RN=4, <= 19 KB union LDS, L2-swizzled, <= 192 VGPRs).
  // All paths use identical fq4_sub_accum / fq4_blk_finish order -> 0-ULP bit-exact with fq4_sudot4_kernel<1>.
@@ -3177,7 +3177,23 @@ index 12ec0fa..3ac0c8d 100644
    constexpr uint32_t kT = NW * 32u;
    constexpr int KS = GSTEP * 2;
    constexpr uint32_t kStagesPerBlk = kSubPerBlk / (uint32_t) GSTEP;
-@@ -505,7 +623,11 @@ __global__ __launch_bounds__(NW * 32) void fq4_wmma_blds_m16_kernel(MultiSpec ms
+   constexpr uint32_t kNVec = (uint32_t) (16 * KS + kT - 1u) / kT;
+   constexpr uint32_t kNSx = (uint32_t) (16 * GSTEP + kT - 1u) / kT;
+-  __shared__ int4 sB[2][KS][17];
+-  __shared__ float sSx[2][GSTEP][17];
+-  __shared__ float sXs[2][17];
++  __shared__ union {
++    struct {
++      int4 sB[2][KS][17];
++      float sSx[2][GSTEP][17];
++      float sXs[2][17];
++    } k;
++    float out[16][NW * kTile];
++  } sh;
+ 
+   const uint32_t tid = threadIdx.x, wave = tid >> 5, lane = tid & 31u;
+   const uint32_t hf = lane >> 4, lr = lane & 15u;
+@@ -505,7 +628,11 @@ __global__ __launch_bounds__(NW * 32) void fq4_wmma_blds_m16_kernel(MultiSpec ms
    const uint32_t cols = nb * kGroup, ns = nb * kSubPerBlk;
    uint32_t ltile = 0;
    const int si = find_slice(ms, gtile, ltile);
@@ -3190,8 +3206,125 @@ index 12ec0fa..3ac0c8d 100644
    const uint32_t n_stages = nb * kStagesPerBlk;
  
  #pragma unroll
-@@ -628,7 +750,7 @@ __global__ __launch_bounds__(NW * 32) void fq4_wmma_blds_m16_kernel(MultiSpec ms
-   if (si >= 0 && lr < n_tok) {
+@@ -513,7 +640,7 @@ __global__ __launch_bounds__(NW * 32) void fq4_wmma_blds_m16_kernel(MultiSpec ms
+     const uint32_t idx = tid + k * kT;
+     if (idx < (uint32_t) (16 * KS)) {
+       const uint32_t t = idx / (uint32_t) KS, kk = idx % (uint32_t) KS;
+-      sB[0][kk][t] = t < n_tok ? *(const int4*) (aq + (uint64_t) t * cols + kk * 16u) : make_int4(0, 0, 0, 0);
++      sh.k.sB[0][kk][t] = t < n_tok ? *(const int4*) (aq + (uint64_t) t * cols + kk * 16u) : make_int4(0, 0, 0, 0);
+     }
+   }
+ #pragma unroll
+@@ -521,11 +648,11 @@ __global__ __launch_bounds__(NW * 32) void fq4_wmma_blds_m16_kernel(MultiSpec ms
+     const uint32_t idx = tid + k * kT;
+     if (idx < (uint32_t) (16 * GSTEP)) {
+       const uint32_t t = idx / (uint32_t) GSTEP, gi = idx % (uint32_t) GSTEP;
+-      sSx[0][gi][t] = t < n_tok ? asx[(uint64_t) t * ns + gi] : 0.0f;
++      sh.k.sSx[0][gi][t] = t < n_tok ? asx[(uint64_t) t * ns + gi] : 0.0f;
+     }
+   }
+   if constexpr (GSTEP == (int) kSubPerBlk) {
+-    if (tid < 16u) sXs[0][tid] = tid < n_tok ? axsum[(uint64_t) tid * nb] : 0.0f;
++    if (tid < 16u) sh.k.sXs[0][tid] = tid < n_tok ? axsum[(uint64_t) tid * nb] : 0.0f;
+   }
+   __syncthreads();
+ 
+@@ -538,19 +665,10 @@ __global__ __launch_bounds__(NW * 32) void fq4_wmma_blds_m16_kernel(MultiSpec ms
+     const bool is_blk_end = (g0 + (uint32_t) GSTEP == kSubPerBlk);
+ 
+     uint4 ww_all[GSTEP];
+-    float4 d0 = {}, d1 = {}, dm0 = {}, dm1 = {};
+     if (wp) {
+       const uint8_t* wbase = wp + blk_off + g0 * 256u + lr * 16u;
+ #pragma unroll
+       for (uint32_t gi = 0; gi < (uint32_t) GSTEP; gi++) ww_all[gi] = *(const uint4*) (wbase + gi * 256u);
+-      if (is_blk_end) {
+-        const float4* dp4 = (const float4*) (wp + blk_off + 2048u + hf * 32u);
+-        const float4* dmp4 = (const float4*) (wp + blk_off + 2112u + hf * 32u);
+-        d0 = dp4[0];
+-        d1 = dp4[1];
+-        dm0 = dmp4[0];
+-        dm1 = dmp4[1];
+-      }
+     }
+ 
+     int4 p_xv[kNVec];
+@@ -588,8 +706,8 @@ __global__ __launch_bounds__(NW * 32) void fq4_wmma_blds_m16_kernel(MultiSpec ms
+                               (int) (ww.y & 0x0F0F0F0Fu), (int) ((ww.y >> 4) & 0x0F0F0F0Fu)};
+         const osmos_i4 af1 = {(int) (ww.z & 0x0F0F0F0Fu), (int) ((ww.z >> 4) & 0x0F0F0F0Fu),
+                               (int) (ww.w & 0x0F0F0F0Fu), (int) ((ww.w >> 4) & 0x0F0F0F0Fu)};
+-        const int4 b0 = sB[cur][gi * 2u][lr], b1 = sB[cur][gi * 2u + 1u][lr];
+-        const float sx = sSx[cur][gi][lr];
++        const int4 b0 = sh.k.sB[cur][gi * 2u][lr], b1 = sh.k.sB[cur][gi * 2u + 1u][lr];
++        const float sx = sh.k.sSx[cur][gi][lr];
+         osmos_i8 id = {};
+         id = osmos_wmma_iu8(af0, osmos_i4{b0.x, b0.y, b0.z, b0.w}, id);
+         id = osmos_wmma_iu8(af1, osmos_i4{b1.x, b1.y, b1.z, b1.w}, id);
+@@ -597,9 +715,12 @@ __global__ __launch_bounds__(NW * 32) void fq4_wmma_blds_m16_kernel(MultiSpec ms
+         for (int j = 0; j < 8; j++) sb[j] = fq4_sub_accum(sb[j], sx, id[j]);
+       }
+       if (is_blk_end) {
++        const float4* dp4 = (const float4*) (wp + blk_off + 2048u + hf * 32u);
++        const float4* dmp4 = (const float4*) (wp + blk_off + 2112u + hf * 32u);
++        const float4 d0 = dp4[0], d1 = dp4[1], dm0 = dmp4[0], dm1 = dmp4[1];
+         const float dv[8] = {d0.x, d0.y, d0.z, d0.w, d1.x, d1.y, d1.z, d1.w};
+         const float dmv[8] = {dm0.x, dm0.y, dm0.z, dm0.w, dm1.x, dm1.y, dm1.z, dm1.w};
+-        const float xs = sXs[cur][lr];
++        const float xs = sh.k.sXs[cur][lr];
+ #pragma unroll
+         for (int j = 0; j < 8; j++) {
+           acc[j] = fq4_blk_finish(acc[j], dv[j], sb[j], dmv[j], xs);
+@@ -614,21 +735,52 @@ __global__ __launch_bounds__(NW * 32) void fq4_wmma_blds_m16_kernel(MultiSpec ms
+ #pragma unroll
+       for (uint32_t k = 0; k < kNVec; k++) {
+         const uint32_t idx = tid + k * kT;
+-        if (idx < (uint32_t) (16 * KS)) sB[nxt][idx % (uint32_t) KS][idx / (uint32_t) KS] = p_xv[k];
++        if (idx < (uint32_t) (16 * KS)) sh.k.sB[nxt][idx % (uint32_t) KS][idx / (uint32_t) KS] = p_xv[k];
+       }
+ #pragma unroll
+       for (uint32_t k = 0; k < kNSx; k++) {
+         const uint32_t idx = tid + k * kT;
+-        if (idx < (uint32_t) (16 * GSTEP)) sSx[nxt][idx % (uint32_t) GSTEP][idx / (uint32_t) GSTEP] = p_sx[k];
++        if (idx < (uint32_t) (16 * GSTEP)) sh.k.sSx[nxt][idx % (uint32_t) GSTEP][idx / (uint32_t) GSTEP] = p_sx[k];
+       }
+-      if (ng0 + (uint32_t) GSTEP == kSubPerBlk && tid < 16u) sXs[nxt][tid] = p_xs;
++      if (ng0 + (uint32_t) GSTEP == kSubPerBlk && tid < 16u) sh.k.sXs[nxt][tid] = p_xs;
+       __syncthreads();
+     }
+   }
+-  if (si >= 0 && lr < n_tok) {
++  uint32_t ltile0 = 0;
++  const int si0 = find_slice(ms, blockIdx.x * NW, ltile0);
++  const bool single_slice =
++      (si0 >= 0) && (blockIdx.x * NW >= ms.tile_base[si0]) &&
++      (blockIdx.x * NW + NW <= ms.tile_end[si0] || (uint32_t) (si0 + 1) == ms.n_out);
++  const bool coal_ok = !TILE_LIST && single_slice && ((uintptr_t) ms.y[si0] % 16u == 0u) && ((ms.ys[si0] & 3u) == 0u);
++  if (coal_ok) {
++    float* y = ms.y[si0];
++    const uint32_t ys = ms.ys[si0], cta_r0 = ltile0 * kTile;
++    const uint32_t cta_tiles =
++        (ms.tile_end[si0] - blockIdx.x * NW) < NW ? (ms.tile_end[si0] - blockIdx.x * NW) : NW;
++    const uint32_t vec4_rows = (cta_tiles * kTile) >> 2;
++    __syncthreads();
++    if (si == si0) {
++#pragma unroll
++      for (int j = 0; j < 8; j++)
++        sh.out[lr][wave * kTile + (uint32_t) (2 * j) + hf] =
++            SOFTCAP ? apply_softcap_val(acc[j], logit_scale, softcap) : acc[j];
++    }
++    __syncthreads();
++    constexpr uint32_t kRow4 = NW * (kTile >> 2);
++    constexpr uint32_t kOutVec4 = (16u * kRow4 + kT - 1u) / kT;
++#pragma unroll
++    for (uint32_t k = 0; k < kOutVec4; k++) {
++      const uint32_t idx = tid + k * kT;
++      if (idx < 16u * kRow4) {
++        const uint32_t lt = idx / kRow4, col4 = idx % kRow4;
++        if (lt < n_tok && col4 < vec4_rows)
++          *(float4*) (y + (uint64_t) lt * ys + cta_r0 + col4 * 4u) = *(const float4*) &sh.out[lt][col4 * 4u];
++      }
++    }
++  } else if (si >= 0 && lr < n_tok) {
      float* yt = ms.y[si] + (uint64_t) lr * ms.ys[si] + ltile * kTile;
  #pragma unroll
 -    for (int j = 0; j < 8; j++) yt[2 * j + hf] = acc[j];
@@ -3199,7 +3332,7 @@ index 12ec0fa..3ac0c8d 100644
    }
  }
  
-@@ -649,11 +771,15 @@ __device__ inline void swizzle_cta(uint32_t& bx, uint32_t& by) {
+@@ -649,11 +801,15 @@ __device__ inline void swizzle_cta(uint32_t& bx, uint32_t& by) {
  // Double-buffered VMEM-FIFO-pipelined B-in-LDS WMMA (0-ULP bit-exact, 0 spills, <= 19 KB union LDS):
  // bursts GSTEP weight uint4s ahead of next-stage aq prefetch in the VMEM FIFO, pairs rn/rn+1 FMAs for
  // v_dual_fmac_f32, and coalesces float4 Y writes through union LDS when a CTA lies within one output slice.
@@ -3215,9 +3348,9 @@ index 12ec0fa..3ac0c8d 100644
 +                                                            const float* __restrict__ axsum, float logit_scale = 1.0f,
 +                                                            float softcap = 0.0f) {
    static_assert(RN % 2 == 0, "RN must be even for paired dual-FMA WMMA");
+   constexpr int BM = 128;
    constexpr int BN = RN * 16;
-   constexpr int KS = GSTEP * 2;
-@@ -683,7 +809,10 @@ __global__ __launch_bounds__(256) void fq4_wmma_blds_kernel(MultiSpec ms, uint32
+@@ -685,7 +841,10 @@ __global__ __launch_bounds__(256) void fq4_wmma_blds_kernel(MultiSpec ms, uint32
    {
      uint32_t ltile_k = 0;
      const int si_k = find_slice(ms, gtile, ltile_k);
@@ -3229,7 +3362,7 @@ index 12ec0fa..3ac0c8d 100644
    }
  
    const uint32_t n_stages = nb * kStagesPerBlk;
-@@ -770,10 +899,11 @@ __global__ __launch_bounds__(256) void fq4_wmma_blds_kernel(MultiSpec ms, uint32
+@@ -772,10 +931,11 @@ __global__ __launch_bounds__(256) void fq4_wmma_blds_kernel(MultiSpec ms, uint32
  #pragma unroll
        for (uint32_t gi = 0; gi < (uint32_t) GSTEP; gi++) {
          const uint4 ww = ww_all[gi];
@@ -3244,8 +3377,8 @@ index 12ec0fa..3ac0c8d 100644
 +                              (int) (ww.w & 0x0F0F0F0Fu), (int) (sw & 0x0F0F0F0Fu)};
  #pragma unroll
          for (int rn = 0; rn < RN; rn += 2) {
-           const uint32_t tc0 = (uint32_t) rn * kTile + lr, tc1 = (uint32_t) (rn + 1) * kTile + lr;
-@@ -794,8 +924,10 @@ __global__ __launch_bounds__(256) void fq4_wmma_blds_kernel(MultiSpec ms, uint32
+           const uint32_t tc0 = (uint32_t) rn * kTile + lr;
+@@ -797,8 +957,10 @@ __global__ __launch_bounds__(256) void fq4_wmma_blds_kernel(MultiSpec ms, uint32
              f1[j] = (float) id1[j];
            }
  #pragma unroll
@@ -3257,9 +3390,9 @@ index 12ec0fa..3ac0c8d 100644
              sb[rn + 1][j] = fmaf(sx1, f1[j], sb[rn + 1][j]);
            }
          }
-@@ -803,16 +935,36 @@ __global__ __launch_bounds__(256) void fq4_wmma_blds_kernel(MultiSpec ms, uint32
- 
-       if (is_blk_end) {
+@@ -811,16 +973,36 @@ __global__ __launch_bounds__(256) void fq4_wmma_blds_kernel(MultiSpec ms, uint32
+           d0 = dp4[0], d1 = dp4[1], dm0 = dmp4[0], dm1 = dmp4[1];
+         }
          const float dv[8] = {d0.x, d0.y, d0.z, d0.w, d1.x, d1.y, d1.z, d1.w};
 -        const float dmv[8] = {dm0.x, dm0.y, dm0.z, dm0.w, dm1.x, dm1.y, dm1.z, dm1.w};
 +#if !defined(__CUDACC__)
@@ -3275,16 +3408,16 @@ index 12ec0fa..3ac0c8d 100644
  #pragma unroll
 -        for (int j = 0; j < 8; j++) {
 +        for (int rn = 0; rn < RN; rn += 2) {
- #pragma unroll
--          for (int rn = 0; rn < RN; rn++) {
--            acc[rn][j] = fq4_blk_finish(acc[rn][j], dv[j], sb[rn][j], dmv[j], xsum_v[rn]);
++#pragma unroll
 +          for (int j = 0; j < 8; j += 2) {
 +            acc[rn][j] = fmaf(dv[j], sb[rn][j], acc[rn][j]);
 +            acc[rn + 1][j + 1] = fmaf(dv[j + 1], sb[rn + 1][j + 1], acc[rn + 1][j + 1]);
 +            acc[rn][j + 1] = fmaf(dv[j + 1], sb[rn][j + 1], acc[rn][j + 1]);
 +            acc[rn + 1][j] = fmaf(dv[j], sb[rn + 1][j], acc[rn + 1][j]);
 +          }
-+#pragma unroll
+ #pragma unroll
+-          for (int rn = 0; rn < RN; rn++) {
+-            acc[rn][j] = fq4_blk_finish(acc[rn][j], dv[j], sb[rn][j], dmv[j], xsum_v[rn]);
 +          for (int j = 0; j < 8; j++) {
              sb[rn][j] = 0.0f;
 +            sb[rn + 1][j] = 0.0f;
@@ -3298,7 +3431,7 @@ index 12ec0fa..3ac0c8d 100644
            }
          }
        }
-@@ -843,7 +995,7 @@ __global__ __launch_bounds__(256) void fq4_wmma_blds_kernel(MultiSpec ms, uint32
+@@ -851,7 +1033,7 @@ __global__ __launch_bounds__(256) void fq4_wmma_blds_kernel(MultiSpec ms, uint32
    const bool single_slice =
        (si0 >= 0) && (bx * 8u >= ms.tile_base[si0]) &&
        (bx * 8u + 8u <= ms.tile_end[si0] || (uint32_t) (si0 + 1) == ms.n_out);
@@ -3307,28 +3440,28 @@ index 12ec0fa..3ac0c8d 100644
  
    if (coal_ok) {
      float* y = ms.y[si0];
-@@ -856,7 +1008,9 @@ __global__ __launch_bounds__(256) void fq4_wmma_blds_kernel(MultiSpec ms, uint32
+@@ -863,7 +1045,9 @@ __global__ __launch_bounds__(256) void fq4_wmma_blds_kernel(MultiSpec ms, uint32
      for (int rn = 0; rn < RN; rn++) {
        if (si == si0) {
  #pragma unroll
--        for (int j = 0; j < 8; j++) sh.out[lr][wave * 16u + (uint32_t) (2 * j) + hf] = acc[rn][j];
+-        for (int j = 0; j < 8; j++) sh.out[lr][wave * kTile + (uint32_t) (2 * j) + hf] = acc[rn][j];
 +        for (int j = 0; j < 8; j++)
-+          sh.out[lr][wave * 16u + (uint32_t) (2 * j) + hf] =
++          sh.out[lr][wave * kTile + (uint32_t) (2 * j) + hf] =
 +              SOFTCAP ? apply_softcap_val(acc[rn][j], logit_scale, softcap) : acc[rn][j];
        }
        __syncthreads();
  #pragma unroll
-@@ -878,11 +1032,218 @@ __global__ __launch_bounds__(256) void fq4_wmma_blds_kernel(MultiSpec ms, uint32
+@@ -885,10 +1069,217 @@ __global__ __launch_bounds__(256) void fq4_wmma_blds_kernel(MultiSpec ms, uint32
        if (!full_n && gt >= n_tok) continue;
        float* yt = y + (uint64_t) gt * ys + r0;
  #pragma unroll
 -      for (int j = 0; j < 8; j++) yt[2 * j + hf] = acc[rn][j];
 +      for (int j = 0; j < 8; j++)
 +        yt[2 * j + hf] = SOFTCAP ? apply_softcap_val(acc[rn][j], logit_scale, softcap) : acc[rn][j];
-     }
-   }
- }
- 
++    }
++  }
++}
++
 +#if !defined(__CUDACC__)
 +// Shared full-block (256-col) gs=32 RM=2 sub-block & block macros: reuse one sb[4] sequentially across rm=0 and rm=1
 +// via __builtin_amdgcn_sched_barrier(0) so RM=2 fits in <= 192 VGPRs (8 waves/SIMD, 0 spills, 19.0 KB union LDS),
@@ -3530,16 +3663,15 @@ index 12ec0fa..3ac0c8d 100644
 +#pragma unroll
 +        for (int j = 0; j < 8; j++) yt[2 * j + hf] = a[j];
 +      }
-+    }
-+  }
-+}
+     }
+   }
+ }
 +#endif  // !defined(__CUDACC__)
-+
+ 
  // --- Fused gate + up + SwiGLU directly into Fq4Act (0-ULP with fq4_mat(wg) + fq4_mat(wu) + fq4_swiglu_quant) ---
  
- template <uint32_t NT>
-@@ -1134,6 +1495,9 @@ __global__ __launch_bounds__(256) void fq4_gate_up_swiglu_wmma(
- // <= 19 KB union LDS, 0 spills, 39.2 TOPS prefill, 0-ULP bit-exact): writes per-32-row wsum to oaxsum_part,
+@@ -1141,6 +1532,9 @@ __global__ __launch_bounds__(256) void fq4_gate_up_swiglu_wmma(
+ // <= 19 KB union LDS, 0 spills, coalesced uint4 epilogue, 0-ULP bit-exact): writes per-32-row wsum to oaxsum_part,
  // reduced in exact order 0..7 by sum8_xsum_kernel into oaxsum.
  template <int RN, int GSTEP, int SWIZ>
 +#if !defined(__CUDACC__)
@@ -3548,7 +3680,7 @@ index 12ec0fa..3ac0c8d 100644
  __global__ __launch_bounds__(256) void fq4_gate_up_swiglu_split(
      const uint8_t* __restrict__ wg, const uint8_t* __restrict__ wu, uint32_t in_nb, uint32_t out_nb, uint32_t n_tok,
      const int8_t* __restrict__ iaq, const float* __restrict__ iasx, const float* __restrict__ iaxsum,
-@@ -1247,10 +1611,11 @@ __global__ __launch_bounds__(256) void fq4_gate_up_swiglu_split(
+@@ -1255,10 +1649,11 @@ __global__ __launch_bounds__(256) void fq4_gate_up_swiglu_split(
  #pragma unroll
      for (uint32_t gi = 0; gi < (uint32_t) GSTEP; gi++) {
        const uint4 ww = ww_all[gi];
@@ -3563,8 +3695,8 @@ index 12ec0fa..3ac0c8d 100644
 +                            (int) (ww.w & 0x0F0F0F0Fu), (int) (sw & 0x0F0F0F0Fu)};
  #pragma unroll
        for (int rn = 0; rn < RN; rn += 2) {
-         const uint32_t tc0 = (uint32_t) rn * kTile + lr, tc1 = (uint32_t) (rn + 1) * kTile + lr;
-@@ -1271,8 +1636,10 @@ __global__ __launch_bounds__(256) void fq4_gate_up_swiglu_split(
+         const uint32_t tc0 = (uint32_t) rn * kTile + lr;
+@@ -1280,8 +1675,10 @@ __global__ __launch_bounds__(256) void fq4_gate_up_swiglu_split(
            f1[j] = (float) id1[j];
          }
  #pragma unroll
@@ -3576,9 +3708,9 @@ index 12ec0fa..3ac0c8d 100644
            sb[rn + 1][j] = fmaf(sx1, f1[j], sb[rn + 1][j]);
          }
        }
-@@ -1280,16 +1647,36 @@ __global__ __launch_bounds__(256) void fq4_gate_up_swiglu_split(
- 
-     if (is_blk_end) {
+@@ -1294,16 +1691,36 @@ __global__ __launch_bounds__(256) void fq4_gate_up_swiglu_split(
+         d0 = dp4[0], d1 = dp4[1], dm0 = dmp4[0], dm1 = dmp4[1];
+       }
        const float dv[8] = {d0.x, d0.y, d0.z, d0.w, d1.x, d1.y, d1.z, d1.w};
 -      const float dmv[8] = {dm0.x, dm0.y, dm0.z, dm0.w, dm1.x, dm1.y, dm1.z, dm1.w};
 +#if !defined(__CUDACC__)
@@ -3617,7 +3749,7 @@ index 12ec0fa..3ac0c8d 100644
          }
        }
      }
-@@ -1380,6 +1767,132 @@ __global__ __launch_bounds__(256) void fq4_gate_up_swiglu_split(
+@@ -1408,6 +1825,146 @@ __global__ __launch_bounds__(256) void fq4_gate_up_swiglu_split(
    }
  }
  
@@ -3718,6 +3850,7 @@ index 12ec0fa..3ac0c8d 100644
 +      const bool row_ok = full_n || gt < n_tok;
 +      int8_t* qdst = row_ok ? (oaq + (uint64_t) gt * out_cols + (uint64_t) sub_idx * 32u) : nullptr;
 +      int qsum_half = 0;
++      uint32_t p0_lo = 0u, p0_hi = 0u, p1_lo = 0u, p1_hi = 0u;
 +#pragma unroll
 +      for (int j = 0; j < 8; j++) {
 +        int q0 = inv > 0.0f ? (isfinite(sw0[j]) ? (int) rintf(sw0[j] * inv) : (sw0[j] > 0.0f ? 127 : -127)) : 0;
@@ -3727,10 +3860,23 @@ index 12ec0fa..3ac0c8d 100644
 +        if (q1 > 127) q1 = 127;
 +        if (q1 < -127) q1 = -127;
 +        qsum_half += q0 + q1;
-+        if (qdst) {
-+          qdst[2 * j + hf] = (int8_t) q0;
-+          qdst[16 + 2 * j + hf] = (int8_t) q1;
++        const uint32_t b0 = (uint32_t) (uint8_t) (int8_t) q0, b1 = (uint32_t) (uint8_t) (int8_t) q1;
++        if (j < 4) {
++          p0_lo |= b0 << (j * 8);
++          p1_lo |= b1 << (j * 8);
++        } else {
++          p0_hi |= b0 << ((j - 4) * 8);
++          p1_hi |= b1 << ((j - 4) * 8);
 +        }
++      }
++      const uint32_t peer_lo = osmos_shfl_xor_u32(hf ? p0_lo : p1_lo, 16);
++      const uint32_t peer_hi = osmos_shfl_xor_u32(hf ? p0_hi : p1_hi, 16);
++      if (qdst) {
++        const uint32_t ev_lo = hf ? peer_lo : p0_lo, od_lo = hf ? p1_lo : peer_lo;
++        const uint32_t ev_hi = hf ? peer_hi : p0_hi, od_hi = hf ? p1_hi : peer_hi;
++        *(uint4*) (qdst + hf * 16u) =
++            make_uint4(osmos_perm(od_lo, ev_lo, 0x05010400u), osmos_perm(od_lo, ev_lo, 0x07030602u),
++                       osmos_perm(od_hi, ev_hi, 0x05010400u), osmos_perm(od_hi, ev_hi, 0x07030602u));
 +      }
 +      const int qsum = qsum_half + (int) osmos_shfl_xor_u32((uint32_t) qsum_half, 16);
 +      const float wsum = sx * (float) qsum;
@@ -3750,7 +3896,7 @@ index 12ec0fa..3ac0c8d 100644
  __global__ __launch_bounds__(256) void sum8_xsum_kernel(const float* __restrict__ part, uint64_t tot,
                                                          float* __restrict__ out) {
    const uint64_t idx = (uint64_t) blockIdx.x * 256u + threadIdx.x;
-@@ -1550,7 +2063,8 @@ __device__ __attribute__((always_inline)) inline void mg_qk_rope_kv_body(
+@@ -1578,7 +2135,8 @@ __device__ __attribute__((always_inline)) inline void mg_qk_rope_kv_body(
    const uint32_t t = blockIdx.x, h = blockIdx.y, d = threadIdx.x;
    if (t >= rn.n_tok) return;
    const int32_t pos = rn.pos0 + (int32_t) t;
@@ -3760,7 +3906,7 @@ index 12ec0fa..3ac0c8d 100644
    const float cs = is_swa ? cosf(a) : 1.0f, sn = is_swa ? sinf(a) : 0.0f;
  
    if (h < heads) {
-@@ -1603,7 +2117,7 @@ __global__ __launch_bounds__(kHalf) void mg_qk_rope_kv_ctrl_kernel(MgKvCtrl ctrl
+@@ -1631,7 +2189,7 @@ __global__ __launch_bounds__(kHalf) void mg_qk_rope_kv_ctrl_kernel(MgKvCtrl ctrl
                                                                     uint32_t page_shift) {
    const uint32_t r = blockIdx.z;
    const uint32_t off = ctrl.off[r];
@@ -3769,7 +3915,7 @@ index 12ec0fa..3ac0c8d 100644
    rn.q = ctrl.q + (uint64_t) off * heads * kHead;
    rn.k = ctrl.k + (uint64_t) off * kv_heads * kHead;
    rn.v = ctrl.v + (uint64_t) off * kv_heads * kHead;
-@@ -1632,8 +2146,9 @@ __device__ __attribute__((always_inline)) inline void mg_qk_rope_kv_fast_body(
+@@ -1660,8 +2218,9 @@ __device__ __attribute__((always_inline)) inline void mg_qk_rope_kv_fast_body(
    const uint32_t t = blockIdx.x, tid = threadIdx.x, wave = tid >> 5, lane = tid & 31u;
    if (t >= rn.n_tok) return;
    const int32_t pos = rn.pos0 + (int32_t) t;
@@ -3780,7 +3926,7 @@ index 12ec0fa..3ac0c8d 100644
      scs[tid] = is_swa ? cosf(a) : 1.0f;
      ssn[tid] = is_swa ? sinf(a) : 0.0f;
    }
-@@ -1719,7 +2234,7 @@ __global__ __launch_bounds__(256) void mg_qk_rope_kv_fast_ctrl_kernel(MgKvCtrl c
+@@ -1747,7 +2306,7 @@ __global__ __launch_bounds__(256) void mg_qk_rope_kv_fast_ctrl_kernel(MgKvCtrl c
                                                                        uint32_t ring_slots, uint32_t page_shift) {
    const uint32_t r = blockIdx.y;
    const uint32_t off = ctrl.off[r];
@@ -3789,7 +3935,7 @@ index 12ec0fa..3ac0c8d 100644
    rn.q = ctrl.q + (uint64_t) off * heads * kHead;
    rn.k = ctrl.k + (uint64_t) off * kv_heads * kHead;
    rn.v = ctrl.v + (uint64_t) off * kv_heads * kHead;
-@@ -1733,6 +2248,116 @@ __global__ __launch_bounds__(256) void mg_qk_rope_kv_fast_ctrl_kernel(MgKvCtrl c
+@@ -1761,6 +2320,116 @@ __global__ __launch_bounds__(256) void mg_qk_rope_kv_fast_ctrl_kernel(MgKvCtrl c
    mg_qk_rope_kv_fast_body(rn, heads, kv_heads, wq, wk, eps, is_swa, freq, kv_fmt, ring_slots, page_shift);
  }
  
@@ -3906,7 +4052,7 @@ index 12ec0fa..3ac0c8d 100644
  __global__ __launch_bounds__(kThreads) void scale_softcap_kernel(float* __restrict__ x, uint64_t n, float scale,
                                                                   float cap) {
    const uint64_t i = (uint64_t) blockIdx.x * kThreads + threadIdx.x;
-@@ -3458,7 +4083,7 @@ static bool dispatch_fq4(const MultiSpec& ms, uint32_t total_tiles, uint32_t nb,
+@@ -3486,17 +4155,22 @@ static bool dispatch_fq4(const MultiSpec& ms, uint32_t total_tiles, uint32_t nb,
      fq4_wmma_blds_m16_kernel<4u, 4><<<blocks, 128, 0, s>>>(ms, nb, n, act->q, act->sx, act->xsum);
      return ok();
    }
@@ -3915,22 +4061,26 @@ index 12ec0fa..3ac0c8d 100644
      const uint32_t nt_blks = (n + 31u) / 32u;
      if (nt_blks > launches::kMaxGridY) return false;
      const dim3 g((total_tiles + 7u) / 8u, nt_blks);
-@@ -3467,8 +4092,13 @@ static bool dispatch_fq4(const MultiSpec& ms, uint32_t total_tiles, uint32_t nb,
+     fq4_wmma_blds_kernel<2, 4, 8><<<g, 256, 0, s>>>(ms, nb, n, act->q, act->sx, act->xsum);
+     return ok();
    }
-   const uint32_t nt_blks = (n + 63u) / 64u;
-   if (nt_blks > launches::kMaxGridY) return false;
+-  const uint32_t nt64 = (n + 63u) / 64u;
+-  if (nt64 > launches::kMaxGridY) return false;
+-  fq4_wmma_blds_kernel<4, 4, 8><<<dim3((total_tiles + 7u) / 8u, nt64), 256, 0, s>>>(
+-      ms, nb, n, act->q, act->sx, act->xsum);
++  const uint32_t nt_blks = (n + 63u) / 64u;
++  if (nt_blks > launches::kMaxGridY) return false;
 +  const uint32_t gx16 = (total_tiles + 15u) / 16u;
 +  if (n > 64u && (uint64_t) gx16 * nt_blks >= 72ull) {
 +    fq4_wmma_blds_rm2_kernel<16><<<dim3(gx16, nt_blks), 256, 0, s>>>(ms, nb, n, act->q, act->sx, act->xsum);
 +    return ok();
 +  }
-   const dim3 g((total_tiles + 7u) / 8u, nt_blks);
--  fq4_wmma_blds_kernel<4, 4, 8><<<g, 256, 0, s>>>(ms, nb, n, act->q, act->sx, act->xsum);
++  const dim3 g((total_tiles + 7u) / 8u, nt_blks);
 +  fq4_wmma_blds_kernel<4, 4, 16><<<g, 256, 0, s>>>(ms, nb, n, act->q, act->sx, act->xsum);
    return ok();
  #endif
  }
-@@ -3662,9 +4292,15 @@ extern "C" bool fq4_gate_up_swiglu(const void* wg, const void* wu, uint32_t rows
+@@ -3690,9 +4364,15 @@ extern "C" bool fq4_gate_up_swiglu(const void* wg, const void* wu, uint32_t rows
      } else {
        const uint32_t nt_blks = (n + 63u) / 64u;
        if (nt_blks > launches::kMaxGridY) return false;
@@ -3949,7 +4099,7 @@ index 12ec0fa..3ac0c8d 100644
      }
      if (!ok()) return false;
      sum8_xsum_kernel<<<grid(tot), 256, 0, st(stream)>>>(out_act->part, tot, out_act->xsum);
-@@ -3700,12 +4336,23 @@ extern "C" bool mg_qk_rope_kv_runs(const MgKvRun* runs, uint32_t n_runs, uint32_
+@@ -3728,12 +4408,23 @@ extern "C" bool mg_qk_rope_kv_runs(const MgKvRun* runs, uint32_t n_runs, uint32_
      for (uint32_t i = 0; i < cnt; i++) {
        b.r[i] = runs[at + i];
        if (!b.r[i].q || !b.r[i].k || !b.r[i].v || !b.r[i].k_cache || !b.r[i].v_cache || b.r[i].pos0 < 0) return false;
@@ -3964,7 +4114,7 @@ index 12ec0fa..3ac0c8d 100644
        if (b.r[i].n_tok > max_t) max_t = b.r[i].n_tok;
      }
      if (!max_t) continue;
--    if (max_t >= 8u) {
+-    if (max_t * cnt >= 4u) {
 +    if (max_t > 32u) {
        mg_qk_rope_kv_fast_kernel<<<dim3(max_t, cnt), 256, 0, st(stream)>>>(
            b, heads, kv_heads, wq, wk, eps, is_swa, freq, kv_fmt, ring_slots, page_shift);
@@ -3974,7 +4124,7 @@ index 12ec0fa..3ac0c8d 100644
      } else {
        mg_qk_rope_kv_kernel<<<dim3(max_t, heads + kv_heads, cnt), kHalf, 0, st(stream)>>>(
            b, heads, kv_heads, wq, wk, eps, is_swa, freq, kv_fmt, ring_slots, page_shift);
-@@ -3735,9 +4382,12 @@ extern "C" bool mg_qk_rope_kv_ctrl(const MgKvCtrl* ctrl, uint32_t heads, uint32_
+@@ -3763,9 +4454,12 @@ extern "C" bool mg_qk_rope_kv_ctrl(const MgKvCtrl* ctrl, uint32_t heads, uint32_
      while ((1u << page_shift) < page_size) page_shift++;
    }
    const MgInvFreq freq = is_swa ? mg_inv_freq(rope_base) : MgInvFreq{};
@@ -3988,7 +4138,7 @@ index 12ec0fa..3ac0c8d 100644
    } else {
      mg_qk_rope_kv_ctrl_kernel<<<dim3(ctrl->max_tok, heads + kv_heads, ctrl->n_runs), kHalf, 0, st(stream)>>>(
          *ctrl, heads, kv_heads, wq, wk, eps, is_swa, freq, kv_fmt, ring_slots, page_shift);
-@@ -3752,3 +4402,243 @@ extern "C" bool mg_scale_softcap(float* x, uint64_t n, float scale, float cap, v
+@@ -3780,3 +4474,243 @@ extern "C" bool mg_scale_softcap(float* x, uint64_t n, float scale, float cap, v
    scale_softcap_kernel<<<grid(n), kThreads, 0, st(stream)>>>(x, n, scale, cap);
    return ok();
  }
@@ -4233,7 +4383,7 @@ index 12ec0fa..3ac0c8d 100644
 +  return ok();
 +}
 diff --git a/kernels/ops_sample.hip b/kernels/ops_sample.hip
-index 337e20d..2fa00b1 100644
+index 337e20d5..2fa00b16 100644
 --- a/kernels/ops_sample.hip
 +++ b/kernels/ops_sample.hip
 @@ -1,5 +1,6 @@
@@ -4735,7 +4885,7 @@ index 337e20d..2fa00b1 100644
    return true;
  }
 diff --git a/kernels/port.h b/kernels/port.h
-index 35e7cba..e174181 100644
+index 35e7cba8..e174181b 100644
 --- a/kernels/port.h
 +++ b/kernels/port.h
 @@ -143,8 +143,9 @@ __device__ inline void osmos_q4_1_dequant4_u32(uint32_t nib4, uint32_t d2_bits,
@@ -4751,10 +4901,10 @@ index 35e7cba..e174181 100644
    hi = __builtin_bit_cast(uint32_t, __hfma2(__hadd2(__builtin_bit_cast(__half2, h1), bias), d2, m2));
  }
 diff --git a/kernels/q4x_dflash.hip b/kernels/q4x_dflash.hip
-index a33b4cb..9dafba0 100644
+index c5081d1f..d468d6f3 100644
 --- a/kernels/q4x_dflash.hip
 +++ b/kernels/q4x_dflash.hip
-@@ -648,10 +648,25 @@ __device__ inline void wave_topk_offer(float& v_top, int32_t& i_top, float& tv,
+@@ -646,10 +646,25 @@ __device__ inline void wave_topk_offer(float& v_top, int32_t& i_top, float& tv,
    }
  }
  
@@ -4781,7 +4931,7 @@ index a33b4cb..9dafba0 100644
    if ((((uintptr_t) row) & 15u) == 0 && (lo & 3u) == 0) {
      const uint32_t hi4 = lo + ((hi - lo) & ~3u);
      for (uint32_t base = lo + wave * 128u; base < hi4; base += kThreads * 4u) {
-@@ -659,6 +674,12 @@ __device__ inline void wave_topk_scan_range(const float* row, uint32_t lo, uint3
+@@ -657,6 +672,12 @@ __device__ inline void wave_topk_scan_range(const float* row, uint32_t lo, uint3
        const bool active = i < hi4;
        const float4 f = active ? *reinterpret_cast<const float4*>(row + i)
                                : make_float4(-INFINITY, -INFINITY, -INFINITY, -INFINITY);
@@ -4794,7 +4944,7 @@ index a33b4cb..9dafba0 100644
        const float mx = fmaxf(fmaxf(f.x, f.y), fmaxf(f.z, f.w));
        if (__any(active && mx >= tv)) {
          wave_topk_offer(v_top, i_top, tv, ti, lane, k, k_mask, f.x, active ? (int32_t) i : INT32_MAX);
-@@ -670,20 +691,35 @@ __device__ inline void wave_topk_scan_range(const float* row, uint32_t lo, uint3
+@@ -668,20 +689,35 @@ __device__ inline void wave_topk_scan_range(const float* row, uint32_t lo, uint3
      if (hi4 < hi && wave == 0u) {
        const uint32_t i = hi4 + lane;
        const bool active = i < hi;
@@ -4832,7 +4982,7 @@ index a33b4cb..9dafba0 100644
  __device__ inline void wave_topk_block_reduce(float* sv, int32_t* si, uint32_t k, uint32_t k_mask, float v_top,
                                                int32_t i_top, float tv, int32_t ti, float* out_v, int32_t* out_i) {
    constexpr uint32_t kWaves = kThreads / 32u;
-@@ -699,46 +735,109 @@ __device__ inline void wave_topk_block_reduce(float* sv, int32_t* si, uint32_t k
+@@ -697,46 +733,109 @@ __device__ inline void wave_topk_block_reduce(float* sv, int32_t* si, uint32_t k
    if (lane < k) out_v[lane] = v_top, out_i[lane] = i_top;
  }
  
@@ -4957,7 +5107,7 @@ index a33b4cb..9dafba0 100644
    const uint32_t r = blockIdx.x, lane = threadIdx.x, k_mask = (1u << k) - 1u;
    float v_top = lane < k ? sc[r].pv[lane] : -INFINITY;
    int32_t i_top = lane < k ? sc[r].pi[lane] : INT32_MAX;
-@@ -749,7 +848,19 @@ __global__ __launch_bounds__(32) void topk_merge_kernel(const TopkRowScratch* sc
+@@ -747,7 +846,19 @@ __global__ __launch_bounds__(32) void topk_merge_kernel(const TopkRowScratch* sc
      const int32_t xi = lane < k ? sc[r].pi[(uint64_t) b * k + lane] : INT32_MAX;
      wave_topk_offer(v_top, i_top, tv, ti, lane, k, k_mask, xv, xi);
    }
@@ -4978,11 +5128,15 @@ index a33b4cb..9dafba0 100644
  }
  
  // 1 wave (32 threads) per lane: cooperatively precomputes ph[r] = q8(pred[prev][r]) * hp[j][r] into LDS in 256-float
-@@ -769,13 +880,33 @@ __device__ __forceinline__ void q4k_sub(const uint4& hdr, uint32_t g, float& d_o
+@@ -765,11 +876,427 @@ __device__ __forceinline__ void q4k_sub(const uint4& hdr, uint32_t g, float& d_o
+   ndm_out = -quant::mul(quant::f16(dd >> 16), (float) mn);
+ }
  
- #if !defined(__CUDACC__)
- constexpr uint32_t kSelWave = 32;
--template <int CB>
+-// 16-warp (512-thread) coalesced candidate selector: 1 warp per candidate (k <= 16) bursts 512-byte coalesced
+-// succ[cand] chunks into LDS/SMEM in parallel while threads 0..255 build ph[0..255], then lane 0 of each warp
+-// accumulates in exact ascending i = 0..rank-1 order (0-ULP bit-exact, ~10x faster on BF16 rank=256).
++#if !defined(__CUDACC__)
++constexpr uint32_t kSelWave = 32;
 +constexpr uint32_t kSelSampMax = 16;
 +
 +struct SelSampBatch {
@@ -5002,36 +5156,86 @@ index a33b4cb..9dafba0 100644
 +}
 +
 +template <int CB, bool HAS_SAMP>
- __global__ __launch_bounds__(kSelWave) void select_lanes_kernel(
-     const float* __restrict__ val, const int32_t* __restrict__ idx, uint32_t rows, uint32_t k,
-     const float* __restrict__ hp, uint32_t rank, const uint8_t* __restrict__ pred, const uint8_t* __restrict__ succ,
--    uint32_t vocab, const int32_t* __restrict__ anchors, int32_t anchor0, float post_softcap,
--    int32_t* __restrict__ path) {
++__global__ __launch_bounds__(kSelWave) void select_lanes_kernel(
++    const float* __restrict__ val, const int32_t* __restrict__ idx, uint32_t rows, uint32_t k,
++    const float* __restrict__ hp, uint32_t rank, const uint8_t* __restrict__ pred, const uint8_t* __restrict__ succ,
 +    uint32_t vocab, const int32_t* __restrict__ anchors, int32_t anchor0, float post_softcap, SelSampBatch samp_b,
 +    int32_t* __restrict__ path, float* __restrict__ sel_prob) {
-   __shared__ float ph[kSelStage];
++  __shared__ float ph[kSelStage];
 +  __shared__ float lsc[kSelWave];
 +  __shared__ int32_t lid[kSelWave];
-   const uint32_t ln = blockIdx.x, lane = threadIdx.x;
-   const uint64_t rb = CB == kCbBf16 ? (uint64_t) rank * 2u
-                       : CB == kCbQ4K ? (uint64_t) (rank / QTYPE_Q4_K_VALUES) * QTYPE_Q4_K_BYTES
-@@ -785,7 +916,9 @@ __global__ __launch_bounds__(kSelWave) void select_lanes_kernel(
-   const int32_t* lidx = idx + row_off * k;
-   const float* lhp = hp + row_off * rank;
-   int32_t* lpath = path + row_off;
++  const uint32_t ln = blockIdx.x, lane = threadIdx.x;
++  const uint64_t rb = CB == kCbBf16 ? (uint64_t) rank * 2u
++                      : CB == kCbQ4K ? (uint64_t) (rank / QTYPE_Q4_K_VALUES) * QTYPE_Q4_K_BYTES
++                                     : (uint64_t) (rank / Q4X_KV_BLOCK) * Q4X_KV_BLOCK_BYTES;
++  const uint64_t row_off = (uint64_t) ln * rows;
++  const float* lval = val + row_off * k;
++  const int32_t* lidx = idx + row_off * k;
++  const float* lhp = hp + row_off * rank;
++  int32_t* lpath = path + row_off;
 +  float* lprob = sel_prob ? (sel_prob + row_off) : nullptr;
-   int32_t prev = anchors ? anchors[ln] : anchor0;
++  int32_t prev = anchors ? anchors[ln] : anchor0;
 +  const bool do_samp = HAS_SAMP && ln < samp_b.count && samp_b.s[ln].temperature > 0.0f;
-   for (uint32_t j = 0; j < rows; j++) {
-     const bool prev_ok = prev >= 0 && (uint32_t) prev < vocab;
-     const int32_t cand = lane < k ? lidx[(uint64_t) j * k + lane] : -1;
-@@ -846,9 +979,16 @@ __global__ __launch_bounds__(kSelWave) void select_lanes_kernel(
-               } else {
-                 const uint8_t* sb = s_row + (uint64_t) ((r0 + off) / Q4X_KV_BLOCK) * Q4X_KV_BLOCK_BYTES;
-                 const float ss = __half2float(*(const __half*) sb);
--#pragma unroll 8
--                for (uint32_t i = 0; i < Q4X_KV_BLOCK; i++)
--                  s = s + ph[off + i] * (ss * (float) (int8_t) sb[2 + i]);
++  for (uint32_t j = 0; j < rows; j++) {
++    const bool prev_ok = prev >= 0 && (uint32_t) prev < vocab;
++    const int32_t cand = lane < k ? lidx[(uint64_t) j * k + lane] : -1;
++    const bool cand_ok = prev_ok && lane < k && cand >= 0 && (uint32_t) cand < vocab;
++    const uint8_t* p_row = prev_ok ? pred + (uint64_t) (uint32_t) prev * rb : nullptr;
++    const uint8_t* s_row = cand_ok ? succ + (uint64_t) (uint32_t) cand * rb : nullptr;
++    const float* hp_j = lhp + (uint64_t) j * rank;
++    float s = 0.0f;
++    if (prev_ok) {
++      for (uint32_t r0 = 0; r0 < rank; r0 += kSelStage) {
++        const uint32_t chunk = rank - r0 < kSelStage ? rank - r0 : kSelStage;
++        const uint32_t nblk = chunk / Q4X_KV_BLOCK;
++        if constexpr (CB == kCbQ4K) {
++          const uint8_t* pb = p_row + (uint64_t) (r0 / QTYPE_Q4_K_VALUES) * QTYPE_Q4_K_BYTES;
++          const uint4 hdr = *(const uint4*) pb;
++          for (uint32_t b = 0; b < 8u; b++) {
++            float d, ndm;
++            q4k_sub(hdr, b, d, ndm);
++            const int q = (int) ((pb[16u + (b >> 1) * 32u + lane] >> (4u * (b & 1u))) & 0x0Fu);
++            const uint32_t off = b * 32u;
++            ph[off + lane] = fmaf(d, (float) q, ndm) * hp_j[r0 + off + lane];
++          }
++        } else {
++          for (uint32_t b = 0; b < nblk; b++) {
++            const uint32_t off = b * Q4X_KV_BLOCK;
++            if constexpr (CB == kCbBf16) {
++              const float pv = __uint_as_float((uint32_t) ((const uint16_t*) p_row)[r0 + off + lane] << 16);
++              ph[off + lane] = pv * hp_j[r0 + off + lane];
++            } else {
++              const uint8_t* pb = p_row + (uint64_t) ((r0 + off) / Q4X_KV_BLOCK) * Q4X_KV_BLOCK_BYTES;
++              const float ps = __half2float(*(const __half*) pb);
++              ph[off + lane] = (ps * (float) (int8_t) pb[2 + lane]) * hp_j[r0 + off + lane];
++            }
++          }
++        }
++        __syncthreads();
++        if (cand_ok) {
++          if constexpr (CB == kCbQ4K) {
++            const uint8_t* sb = s_row + (uint64_t) (r0 / QTYPE_Q4_K_VALUES) * QTYPE_Q4_K_BYTES;
++            const uint4 hdr = *(const uint4*) sb;
++            for (uint32_t b = 0; b < 8u; b++) {
++              float d, ndm;
++              q4k_sub(hdr, b, d, ndm);
++              const uint8_t* qs = sb + 16u + (b >> 1) * 32u;
++              const uint32_t sh4 = 4u * (b & 1u), off = b * 32u;
++#pragma unroll 8
++              for (uint32_t i = 0; i < 32u; i++)
++                s = s + ph[off + i] * fmaf(d, (float) ((qs[i] >> sh4) & 0x0Fu), ndm);
++            }
++          } else {
++            for (uint32_t b = 0; b < nblk; b++) {
++              const uint32_t off = b * Q4X_KV_BLOCK;
++              if constexpr (CB == kCbBf16) {
++                const uint16_t* sb = (const uint16_t*) s_row + r0 + off;
++#pragma unroll 8
++                for (uint32_t i = 0; i < Q4X_KV_BLOCK; i++)
++                  s = s + ph[off + i] * __uint_as_float((uint32_t) sb[i] << 16);
++              } else {
++                const uint8_t* sb = s_row + (uint64_t) ((r0 + off) / Q4X_KV_BLOCK) * Q4X_KV_BLOCK_BYTES;
++                const float ss = __half2float(*(const __half*) sb);
 +                const uint8_t* q8 = sb + 2;
 +#pragma unroll
 +                for (uint32_t i = 0; i < Q4X_KV_BLOCK; i += 4u) {
@@ -5042,18 +5246,20 @@ index a33b4cb..9dafba0 100644
 +                  s = s + ph[off + i + 2u] * (ss * (float) (int8_t) ((w4 >> 16) & 0xffu));
 +                  s = s + ph[off + i + 3u] * (ss * (float) (int8_t) ((w4 >> 24) & 0xffu));
 +                }
-               }
-             }
-           }
-@@ -863,17 +1003,296 @@ __global__ __launch_bounds__(kSelWave) void select_lanes_kernel(
-       if (post_softcap > 0.0f) v = post_softcap * tanhf(v / post_softcap);
-       if (!isnan(v)) sc = v, best_c = (int32_t) lane;
-     }
--    // wave-wide best (highest finite/inf score, lowest candidate index on ties; INT32_MAX means no valid candidate)
--    for (int o = 16; o > 0; o >>= 1) {
--      const float os = __shfl_xor(sc, o, 32);
--      const int32_t oc = __shfl_xor(best_c, o, 32);
--      if (oc != INT32_MAX && (best_c == INT32_MAX || os > sc || (os == sc && oc < best_c))) sc = os, best_c = oc;
++              }
++            }
++          }
++        }
++        __syncthreads();
++      }
++    }
++    float sc = -INFINITY;
++    int32_t best_c = INT32_MAX;
++    if (cand_ok) {
++      float v = lval[(uint64_t) j * k + lane] + s;
++      if (post_softcap > 0.0f) v = post_softcap * tanhf(v / post_softcap);
++      if (!isnan(v)) sc = v, best_c = (int32_t) lane;
++    }
 +    int32_t pick = -1;
 +    float chosen_prob = 0.0f;
 +    if (!do_samp) {
@@ -5238,17 +5444,16 @@ index a33b4cb..9dafba0 100644
 +    if (lane == 0) {
 +      lpath[j] = pick;
 +      if (lprob && do_samp) lprob[j] = chosen_prob;
-     }
--    const int32_t pick = best_c != INT32_MAX ? lidx[(uint64_t) j * k + (uint32_t) best_c] : -1;
--    if (lane == 0) lpath[j] = pick;
-     prev = pick;
-   }
- }
++    }
++    prev = pick;
++  }
++}
 +
 +// Compute full [rows][k][k] bigram transition score lattice for single-lane branching tree verification:
 +// blockIdx.y = depth row j (0..rows-1), blockIdx.x = parent candidate index p (0..k-1; j==0 uses p==0 with anchor0).
 +// Exact left-associative (pred[prev] * hp[j]) * succ[cand] matching select_lanes_kernel 0-ULP!
-+template <int CB>
+ template <int CB>
+-__global__ __launch_bounds__(512) void select_lanes_kernel(
 +__global__ __launch_bounds__(kSelWave) void tree_scores_kernel(
 +    const float* __restrict__ val, const int32_t* __restrict__ idx, uint32_t rows, uint32_t k,
 +    const float* __restrict__ hp, uint32_t rank, const uint8_t* __restrict__ pred, const uint8_t* __restrict__ succ,
@@ -5346,10 +5551,24 @@ index a33b4cb..9dafba0 100644
 +    scores[((uint64_t) j * k + p) * k + lane] = out_sc;
 +  }
 +}
- #else
- // CUDA 16-warp (512-thread) coalesced candidate selector: 1 warp per candidate (k <= 16) bursts 512-byte coalesced
- // succ[cand] chunks into SMEM in parallel while threads 0..255 build ph[0..255], then lane 0 of each warp accumulates
-@@ -1263,26 +1682,47 @@ extern "C" bool q4x_df_topk(const float* logits, uint32_t rows, uint32_t vocab,
++#else
++// CUDA 16-warp (512-thread) coalesced candidate selector: 1 warp per candidate (k <= 16) bursts 512-byte coalesced
++// succ[cand] chunks into SMEM in parallel while threads 0..255 build ph[0..255], then lane 0 of each warp accumulates
++// in exact ascending i = 0..rank-1 order (0-ULP bit-exact to select_lanes_kernel, ~10x faster on BF16 rank=256).
++template <int CB>
++__global__ __launch_bounds__(512) void select_lanes_cuda_kernel(
+     const float* __restrict__ val, const int32_t* __restrict__ idx, uint32_t rows, uint32_t k,
+     const float* __restrict__ hp, uint32_t rank, const uint8_t* __restrict__ pred, const uint8_t* __restrict__ succ,
+     uint32_t vocab, const int32_t* __restrict__ anchors, int32_t anchor0, float post_softcap,
+@@ -904,6 +1431,7 @@ __global__ __launch_bounds__(512) void select_lanes_kernel(
+     prev = sh_pick;
+   }
+ }
++#endif
+ 
+ template <bool X16, bool SKIP_ANCHOR>
+ bool launch_conv_add_rms(uint32_t blocks, bool narrow, const float* x, uint32_t total, uint32_t out_rows,
+@@ -1146,26 +1674,47 @@ extern "C" bool q4x_df_topk(const float* logits, uint32_t rows, uint32_t vocab,
                              void* stream) {
    if (!logits || !val || !idx || !rows || !k || k > Q4X_DF_TOPK || vocab < k || vocab > (uint32_t) INT32_MAX)
      return false;
@@ -5404,18 +5623,23 @@ index a33b4cb..9dafba0 100644
  extern "C" bool q4x_df_select(const float* val, const int32_t* idx, uint32_t rows, uint32_t k, const float* hp,
                                uint32_t rank, const void* pred, const void* succ, uint32_t vocab, int32_t anchor,
                                float post_softcap, int32_t* path, void* stream) {
-@@ -1295,22 +1735,25 @@ extern "C" bool q4x_df_select(const float* val, const int32_t* idx, uint32_t row
-                                                              (const uint8_t*) succ, vocab, nullptr, anchor,
-                                                              post_softcap, path);
- #else
--  select_lanes_kernel<kCbQ8><<<1, kSelWave, 0, st(stream)>>>(val, idx, rows, k, hp, rank, (const uint8_t*) pred,
--                                                             (const uint8_t*) succ, vocab, nullptr, anchor,
--                                                             post_softcap, path);
+@@ -1173,37 +1722,93 @@ extern "C" bool q4x_df_select(const float* val, const int32_t* idx, uint32_t row
+       rank % Q4X_KV_BLOCK || !vocab || anchor < 0 || (uint32_t) anchor >= vocab || !std::isfinite(post_softcap) ||
+       !(post_softcap >= 0.0f))
+     return false;
+-  select_lanes_kernel<kCbQ8><<<1, 512, 0, st(stream)>>>(val, idx, rows, k, hp, rank, (const uint8_t*) pred,
+-                                                        (const uint8_t*) succ, vocab, nullptr, anchor, post_softcap,
+-                                                        path);
++#if defined(__CUDACC__)
++  select_lanes_cuda_kernel<kCbQ8><<<1, 512, 0, st(stream)>>>(val, idx, rows, k, hp, rank, (const uint8_t*) pred,
++                                                             (const uint8_t*) succ, vocab, nullptr, anchor,
++                                                             post_softcap, path);
++#else
 +  const SelSampBatch empty{};
 +  select_lanes_kernel<kCbQ8, false><<<1, kSelWave, 0, st(stream)>>>(val, idx, rows, k, hp, rank, (const uint8_t*) pred,
 +                                                                    (const uint8_t*) succ, vocab, nullptr, anchor,
 +                                                                    post_softcap, empty, path, nullptr);
- #endif
++#endif
    return ok();
  }
  
@@ -5431,16 +5655,33 @@ index a33b4cb..9dafba0 100644
        k > Q4X_DF_TOPK || !rank || rank % Q4X_KV_BLOCK || !vocab || !std::isfinite(post_softcap) ||
        !(post_softcap >= 0.0f))
      return false;
- #if defined(__CUDACC__)
++#if defined(__CUDACC__)
 +  (void) sel_prob;
 +  if (samp) return false;
    if (cb_type == QTYPE_Q8_0)
-     select_lanes_cuda_kernel<kCbQ8><<<lanes, 512, 0, st(stream)>>>(val, idx, rows_per_lane, k, hp, rank,
-                                                                    (const uint8_t*) pred, (const uint8_t*) succ, vocab,
-@@ -1326,24 +1769,54 @@ extern "C" bool q4x_df_select_lanes_typed(const float* val, const int32_t* idx,
+-    select_lanes_kernel<kCbQ8><<<lanes, 512, 0, st(stream)>>>(val, idx, rows_per_lane, k, hp, rank,
+-                                                              (const uint8_t*) pred, (const uint8_t*) succ, vocab,
+-                                                              anchors, -1, post_softcap, path);
++    select_lanes_cuda_kernel<kCbQ8><<<lanes, 512, 0, st(stream)>>>(val, idx, rows_per_lane, k, hp, rank,
++                                                                   (const uint8_t*) pred, (const uint8_t*) succ, vocab,
++                                                                   anchors, -1, post_softcap, path);
+   else if (cb_type == QTYPE_BF16)
+-    select_lanes_kernel<kCbBf16><<<lanes, 512, 0, st(stream)>>>(val, idx, rows_per_lane, k, hp, rank,
+-                                                                (const uint8_t*) pred, (const uint8_t*) succ, vocab,
+-                                                                anchors, -1, post_softcap, path);
++    select_lanes_cuda_kernel<kCbBf16><<<lanes, 512, 0, st(stream)>>>(val, idx, rows_per_lane, k, hp, rank,
++                                                                     (const uint8_t*) pred, (const uint8_t*) succ,
++                                                                     vocab, anchors, -1, post_softcap, path);
+   else if (cb_type == QTYPE_Q4_K && (rank % QTYPE_Q4_K_VALUES) == 0u)
+-    select_lanes_kernel<kCbQ4K><<<lanes, 512, 0, st(stream)>>>(val, idx, rows_per_lane, k, hp, rank,
+-                                                               (const uint8_t*) pred, (const uint8_t*) succ, vocab,
+-                                                               anchors, -1, post_softcap, path);
++    select_lanes_cuda_kernel<kCbQ4K><<<lanes, 512, 0, st(stream)>>>(val, idx, rows_per_lane, k, hp, rank,
++                                                                    (const uint8_t*) pred, (const uint8_t*) succ,
++                                                                    vocab, anchors, -1, post_softcap, path);
    else
      return false;
- #else
++#else
 +  const bool is_q4k = (cb_type == QTYPE_Q4_K && (rank % QTYPE_Q4_K_VALUES) == 0u);
 +  if (cb_type != QTYPE_Q8_0 && cb_type != QTYPE_BF16 && !is_q4k) return false;
 +  SelSampBatch sb{};
@@ -5471,24 +5712,13 @@ index a33b4cb..9dafba0 100644
 +          val, idx, rows_per_lane, k, hp, rank, (const uint8_t*) pred, (const uint8_t*) succ, vocab, anchors, -1,
 +          post_softcap, sb, path, nullptr);
 +  };
-   if (cb_type == QTYPE_Q8_0)
--    select_lanes_kernel<kCbQ8><<<lanes, kSelWave, 0, st(stream)>>>(val, idx, rows_per_lane, k, hp, rank,
--                                                                   (const uint8_t*) pred, (const uint8_t*) succ, vocab,
--                                                                   anchors, -1, post_softcap, path);
++  if (cb_type == QTYPE_Q8_0)
 +    go(std::integral_constant<int, kCbQ8>{});
-   else if (cb_type == QTYPE_BF16)
--    select_lanes_kernel<kCbBf16><<<lanes, kSelWave, 0, st(stream)>>>(val, idx, rows_per_lane, k, hp, rank,
--                                                                     (const uint8_t*) pred, (const uint8_t*) succ,
--                                                                     vocab, anchors, -1, post_softcap, path);
--  else if (cb_type == QTYPE_Q4_K && (rank % QTYPE_Q4_K_VALUES) == 0u)
--    select_lanes_kernel<kCbQ4K><<<lanes, kSelWave, 0, st(stream)>>>(val, idx, rows_per_lane, k, hp, rank,
--                                                                    (const uint8_t*) pred, (const uint8_t*) succ,
--                                                                    vocab, anchors, -1, post_softcap, path);
++  else if (cb_type == QTYPE_BF16)
 +    go(std::integral_constant<int, kCbBf16>{});
-   else
--    return false;
++  else
 +    go(std::integral_constant<int, kCbQ4K>{});
- #endif
++#endif
    return ok();
  }
  
@@ -5503,7 +5733,7 @@ index a33b4cb..9dafba0 100644
  extern "C" bool q4x_df_select_lanes(const float* val, const int32_t* idx, uint32_t lanes, uint32_t rows_per_lane,
                                      uint32_t k, const float* hp, uint32_t rank, const void* pred, const void* succ,
                                      uint32_t vocab, const int32_t* anchors, float post_softcap, int32_t* path,
-@@ -1351,3 +1824,34 @@ extern "C" bool q4x_df_select_lanes(const float* val, const int32_t* idx, uint32
+@@ -1211,3 +1816,34 @@ extern "C" bool q4x_df_select_lanes(const float* val, const int32_t* idx, uint32
    return q4x_df_select_lanes_typed(val, idx, lanes, rows_per_lane, k, hp, rank, QTYPE_Q8_0, pred, succ, vocab, anchors,
                                     post_softcap, path, stream);
  }
@@ -5539,10 +5769,10 @@ index a33b4cb..9dafba0 100644
 +#endif
 +}
 diff --git a/kernels/quant_f16.h b/kernels/quant_f16.h
-index 1bb4878..7a02822 100644
+index f55c2fe3..7ddfb36c 100644
 --- a/kernels/quant_f16.h
 +++ b/kernels/quant_f16.h
-@@ -339,15 +339,43 @@ template <> __device__ inline h8 decode_h<kQ4_0>(const uint8_t* b, int k) {
+@@ -347,15 +347,43 @@ template <> __device__ inline h8 decode_h<kQ4_0>(const uint8_t* b, int k) {
    return q4_0_pair_h(((uint32_t) q >> sh) & 0x0F0F0F0Fu, ((uint32_t) (q >> 32) >> sh) & 0x0F0F0F0Fu, d2);
  }
  
@@ -5590,7 +5820,7 @@ index 1bb4878..7a02822 100644
  
  // BF16 as f16, decode<kBF16>'s bits with one 128-bit coalesced vector load instead of 8 scalar 16-bit loads
  template <> __device__ inline h8 decode_h<kBF16>(const uint8_t* b, int k) {
-@@ -1116,6 +1144,28 @@ __device__ __attribute__((always_inline)) inline void decode_hn(const uint8_t* b
+@@ -1124,6 +1152,28 @@ __device__ __attribute__((always_inline)) inline void decode_hn(const uint8_t* b
        out[0] = q4_0_pair_h((qw[0] >> sh) & 0x0F0F0F0Fu, (qw[1] >> sh) & 0x0F0F0F0Fu, d2);
        out[1] = q4_0_pair_h((qw[2] >> sh) & 0x0F0F0F0Fu, (qw[3] >> sh) & 0x0F0F0F0Fu, d2);
      }
@@ -5620,7 +5850,7 @@ index 1bb4878..7a02822 100644
      static_assert(N == 2 || N == 4, "a run within one group");
      const int g = k / 4, h = g / 4, r = g % 4, l0 = (k % 4) * kChunk;
 diff --git a/kernels/vit.hip b/kernels/vit.hip
-index 466845b..6ec2e4f 100644
+index 466845be..6ec2e4f9 100644
 --- a/kernels/vit.hip
 +++ b/kernels/vit.hip
 @@ -80,9 +80,18 @@ __global__ void layernorm_kernel(const float* __restrict__ x, uint32_t n, uint32
@@ -6713,7 +6943,7 @@ index 466845b..6ec2e4f 100644
                                   uint32_t dim, void* x16, int32_t* overflow, void* stream) {
    if (!x || !inv_perm || !gh || !gw || !merge || gh % merge || gw % merge || !dim || !x16 || !overflow) return false;
 diff --git a/src/dflash/hip_dflash_core.c b/src/dflash/hip_dflash_core.c
-index 71f0f6d..c250d03 100644
+index 71f0f6df..c250d032 100644
 --- a/src/dflash/hip_dflash_core.c
 +++ b/src/dflash/hip_dflash_core.c
 @@ -4,6 +4,7 @@
@@ -7404,7 +7634,7 @@ index 71f0f6d..c250d03 100644
 +  return true;
 +}
 diff --git a/src/dflash/hip_dflash_host.c b/src/dflash/hip_dflash_host.c
-index 518f933..04d3b9f 100644
+index 518f9339..04d3b9fd 100644
 --- a/src/dflash/hip_dflash_host.c
 +++ b/src/dflash/hip_dflash_host.c
 @@ -263,6 +263,10 @@ void df_std_host_init(DfStdHost *s)
@@ -7550,7 +7780,7 @@ index 518f933..04d3b9f 100644
  {
    DfStdBridge *br = ctx;
 diff --git a/src/dflash/hip_dflash_mem.c b/src/dflash/hip_dflash_mem.c
-index 4be222a..66619ac 100644
+index 4be222a5..66619ac1 100644
 --- a/src/dflash/hip_dflash_mem.c
 +++ b/src/dflash/hip_dflash_mem.c
 @@ -157,7 +157,9 @@ bool df_buffers_on(DfBuf *d, OsmosLedger *l, const Q4xDflashGeometry *g, uint32_
@@ -7565,7 +7795,7 @@ index 4be222a..66619ac 100644
      for (uint64_t i = 1; i < B; i++) /* the block's tokens after its anchor: the mask */
        d->pin_tok[i] = g->mask_token;
 diff --git a/src/lfm3/hip_lfm3_draft.c b/src/lfm3/hip_lfm3_draft.c
-index 2024eea..32346da 100644
+index 2024eea1..32346dab 100644
 --- a/src/lfm3/hip_lfm3_draft.c
 +++ b/src/lfm3/hip_lfm3_draft.c
 @@ -75,6 +75,11 @@ static uint32_t round_room(const Lfm3Forward *f, const Lfm3Seq *s)
@@ -7581,7 +7811,7 @@ index 2024eea..32346da 100644
  {
    const uint32_t D = (uint32_t)f->w->geo.n_embd;
 diff --git a/src/mg/hip_mg_bufs.c b/src/mg/hip_mg_bufs.c
-index dfd31b0..19ec377 100644
+index dfd31b0f..19ec3776 100644
 --- a/src/mg/hip_mg_bufs.c
 +++ b/src/mg/hip_mg_bufs.c
 @@ -35,6 +35,7 @@ AttnCoreDesc mg_swa_desc(const MgForward *f)
@@ -7601,7 +7831,7 @@ index dfd31b0..19ec377 100644
                          .max_tokens = f->max_tokens,
                          .max_keys = f->max_ctx,
 diff --git a/src/mg/hip_mg_draft.c b/src/mg/hip_mg_draft.c
-index 8c1ee0d..d59a0f0 100644
+index 8c1ee0d1..d59a0f0a 100644
 --- a/src/mg/hip_mg_draft.c
 +++ b/src/mg/hip_mg_draft.c
 @@ -15,6 +15,8 @@ typedef struct MgDfAdapter
@@ -8026,7 +8256,7 @@ index 8c1ee0d..d59a0f0 100644
 +  return true;
 +}
 diff --git a/src/mg/hip_mg_draft_make.c b/src/mg/hip_mg_draft_make.c
-index 0ce08f6..a77b091 100644
+index 0ce08f69..a77b091d 100644
 --- a/src/mg/hip_mg_draft_make.c
 +++ b/src/mg/hip_mg_draft_make.c
 @@ -1,10 +1,13 @@
@@ -8217,7 +8447,7 @@ index 0ce08f6..a77b091 100644
 +  return true;
  }
 diff --git a/src/mg/hip_mg_layer.c b/src/mg/hip_mg_layer.c
-index 939accf..0529876 100644
+index 939accf9..05298763 100644
 --- a/src/mg/hip_mg_layer.c
 +++ b/src/mg/hip_mg_layer.c
 @@ -3,6 +3,7 @@
@@ -8314,7 +8544,7 @@ index 939accf..0529876 100644
  
    /* Post-attention norm (1e-8) + residual add + Pre-FFN norm (1e-5) */
 diff --git a/src/mg/hip_mg_make.c b/src/mg/hip_mg_make.c
-index 38fd80f..e84118b 100644
+index 4db42665..c1609bc8 100644
 --- a/src/mg/hip_mg_make.c
 +++ b/src/mg/hip_mg_make.c
 @@ -1,8 +1,12 @@
@@ -8917,7 +9147,7 @@ index 38fd80f..e84118b 100644
    if (o->int4 && o->no_w4a8)
      return osmos_fail(err, "mg: both int4 and no_w4a8 given"), NULL;
    if (o->kv_type != MG_KV_Q4_1 && o->kv_type != MG_KV_Q8_0 && o->kv_type != MG_KV_F16)
-@@ -334,7 +883,18 @@ MgForward *mg_forward_create(const MgWeights *w, const MgOptions *o, char err[OS
+@@ -336,7 +885,18 @@ MgForward *mg_forward_create(const MgWeights *w, const MgOptions *o, char err[OS
    bool ok = mg_df_validate(f, o->dflash, o->dflash_window, &df_gw, &df_scratch, err);
    ok = ok && (hipStreamCreate((hipStream_t *)&f->st) == hipSuccess || osmos_fail(err, "mg: stream not created"));
    ok = ok && ((f->wait_ev = gpu_event_create()) != NULL || osmos_fail(err, "mg: wait event not created"));
@@ -8937,7 +9167,7 @@ index 38fd80f..e84118b 100644
    {
      const Gguf *m = w->model;
      const size_t nt = m->n_tensors ? m->n_tensors : 1;
-@@ -362,8 +922,8 @@ MgForward *mg_forward_create(const MgWeights *w, const MgOptions *o, char err[OS
+@@ -364,8 +924,8 @@ MgForward *mg_forward_create(const MgWeights *w, const MgOptions *o, char err[OS
                                 &f->dq_m, &f->dq_stats, err);
      }
      free(dq_want), free(w4_want);
@@ -8948,7 +9178,7 @@ index 38fd80f..e84118b 100644
    ok = ok && mg_kv_make(f, o->kv_tokens, o->kv_bytes, err);
    ok = ok && mg_bufs_make(f, o->dflash ? &df_gw : NULL, df_scratch, err);
 diff --git a/src/mg/hip_mg_mat.c b/src/mg/hip_mg_mat.c
-index a1db432..6e9ca1b 100644
+index a1db4327..6e9ca1b8 100644
 --- a/src/mg/hip_mg_mat.c
 +++ b/src/mg/hip_mg_mat.c
 @@ -6,7 +6,7 @@
@@ -8961,7 +9191,7 @@ index a1db432..6e9ca1b 100644
  
  bool mg_mat_fq4_or_fb(MgForward *f, const GgufTensor *t, uint32_t rows, uint32_t cols, const float *x,
 diff --git a/src/mg/hip_mg_seq.c b/src/mg/hip_mg_seq.c
-index b1914f5..40c92e1 100644
+index b1914f58..40c92e1d 100644
 --- a/src/mg/hip_mg_seq.c
 +++ b/src/mg/hip_mg_seq.c
 @@ -1,5 +1,6 @@
@@ -9113,7 +9343,7 @@ index b1914f5..40c92e1 100644
    return true;
  }
 diff --git a/src/mg/hip_mg_state.c b/src/mg/hip_mg_state.c
-index b7368e6..745b10b 100644
+index b7368e69..745b10bb 100644
 --- a/src/mg/hip_mg_state.c
 +++ b/src/mg/hip_mg_state.c
 @@ -118,9 +118,11 @@ static void mg_s_commit(void *seq, const void *head, bool is_mark)
@@ -9130,7 +9360,7 @@ index b7368e6..745b10b 100644
  
  static StateSeqOps mg_s_ops(const MgSeq *s)
 diff --git a/src/mg/hip_mg_step.c b/src/mg/hip_mg_step.c
-index b445e48..a43f4be 100644
+index 669a5794..303d9e6d 100644
 --- a/src/mg/hip_mg_step.c
 +++ b/src/mg/hip_mg_step.c
 @@ -27,8 +27,10 @@ void mg_forward_probe(MgForward *f, OsmosProbe fn, void *arg)
@@ -9220,7 +9450,7 @@ index b445e48..a43f4be 100644
                           (!g->n_global || f->kv_type != MG_KV_Q8_0) &&
                           (!g->n_swa || (uint64_t)n * swa_ch <= cap_ch) &&
                           (!g->n_global || (uint64_t)n * glob_ch <= cap_ch);
-@@ -299,7 +302,7 @@ static bool step_impl(MgForward *f, MgSeq *const *seqs, const uint32_t *lens, ui
+@@ -335,7 +338,7 @@ static bool step_impl(MgForward *f, MgSeq *const *seqs, const uint32_t *lens, ui
        {
          if (hipStreamBeginCapture((hipStream_t)f->st, hipStreamCaptureModeThreadLocal) == hipSuccess)
          {
@@ -9229,7 +9459,7 @@ index b445e48..a43f4be 100644
            hipGraph_t gr = NULL;
            const hipError_t eend = hipStreamEndCapture((hipStream_t)f->st, &gr);
            hipGraphExec_t ge = NULL;
-@@ -329,7 +332,7 @@ static bool step_impl(MgForward *f, MgSeq *const *seqs, const uint32_t *lens, ui
+@@ -365,7 +368,7 @@ static bool step_impl(MgForward *f, MgSeq *const *seqs, const uint32_t *lens, ui
    }
  #endif
    if (!graphed)
@@ -9238,7 +9468,7 @@ index b445e48..a43f4be 100644
    const bool drained = gpu_stream_wait(f->wait_ev, f->st, n <= MG_SPIN_WAIT_TOKENS);
    if (drained)
      f->st_busy = false;
-@@ -370,8 +373,17 @@ static bool step_impl(MgForward *f, MgSeq *const *seqs, const uint32_t *lens, ui
+@@ -406,8 +409,17 @@ static bool step_impl(MgForward *f, MgSeq *const *seqs, const uint32_t *lens, ui
    {
      MgSeq *s = run[r].s;
      s->step_pos0 = s->pos, s->step_t0 = run[r].off, s->step_n = run[r].len, s->step_id = f->steps;
@@ -9256,7 +9486,7 @@ index b445e48..a43f4be 100644
    }
    return true;
  }
-@@ -379,13 +391,44 @@ static bool step_impl(MgForward *f, MgSeq *const *seqs, const uint32_t *lens, ui
+@@ -415,13 +427,44 @@ static bool step_impl(MgForward *f, MgSeq *const *seqs, const uint32_t *lens, ui
  bool mg_step_runs(MgForward *f, MgSeq *const *seqs, const uint32_t *lens, uint32_t runs, const int32_t *tokens,
                    char err[OSMOS_ERR])
  {
@@ -9303,7 +9533,7 @@ index b445e48..a43f4be 100644
  }
  
  bool mg_step(MgForward *f, MgSeq *s, const int32_t *tokens, uint32_t n, uint32_t rows, char err[OSMOS_ERR])
-@@ -402,7 +445,7 @@ bool mg_step(MgForward *f, MgSeq *s, const int32_t *tokens, uint32_t n, uint32_t
+@@ -438,7 +481,7 @@ bool mg_step(MgForward *f, MgSeq *s, const int32_t *tokens, uint32_t n, uint32_t
    const uint32_t V = (uint32_t)f->w->geo.n_vocab;
    if (!kept_ensure_pin_logits(&f->bufs, f->ledger, &f->pin_logits, &f->fixed_bytes, f->logit_rows, V, err))
      return false;
@@ -9313,10 +9543,10 @@ index b445e48..a43f4be 100644
    return kept_copy_host_logits(f->pin_logits, f->logits, rows, V, err);
  }
 diff --git a/src/mg/mg_impl.h b/src/mg/mg_impl.h
-index 1d37c4c..9856fb6 100644
+index f361fb2c..acb123ab 100644
 --- a/src/mg/mg_impl.h
 +++ b/src/mg/mg_impl.h
-@@ -146,7 +146,10 @@ struct MgForward
+@@ -157,7 +157,10 @@ struct MgForward
    /* Optional DFlash-2 drafter */
    const Q4xDflash *df;
    void **df_dev;
@@ -9328,7 +9558,7 @@ index 1d37c4c..9856fb6 100644
    bool *df_in_joint;
    void *df_joints[2 * Q4X_DFLASH_MAX_LAYERS];
    bool df_all_mm;
-@@ -161,6 +164,13 @@ struct MgForward
+@@ -172,6 +175,13 @@ struct MgForward
    uint64_t df_gen;
    uint64_t steps;
    DfBuf d;
@@ -9342,7 +9572,7 @@ index 1d37c4c..9856fb6 100644
  
    struct
    {
-@@ -191,8 +201,13 @@ struct MgSeq
+@@ -202,8 +212,13 @@ struct MgSeq
    int32_t step_pos0;
    uint32_t step_n, step_t0;
    uint64_t step_id;
@@ -9356,7 +9586,7 @@ index 1d37c4c..9856fb6 100644
  };
  
  typedef struct MgRun
-@@ -263,6 +278,10 @@ static inline bool mg_part(MgForward *f, int k, double *t)
+@@ -274,6 +289,10 @@ static inline bool mg_part(MgForward *f, int k, double *t)
    return ok;
  }
  
@@ -9367,7 +9597,7 @@ index 1d37c4c..9856fb6 100644
  /* hip_mg_bufs.c */
  bool mg_alloc(GpuBufs *b, void *p, uint64_t bytes);
  bool mg_pinned(GpuBufs *b, void *p, uint64_t bytes);
-@@ -286,10 +305,27 @@ bool mg_adapt(MgForward *f, OsmosAdapterSite site, int layer, float *y, uint32_t
+@@ -297,10 +316,27 @@ bool mg_adapt(MgForward *f, OsmosAdapterSite site, int layer, float *y, uint32_t
  
  /* hip_mg_layer.c */
  bool mg_layer(MgForward *f, const MgRun *run, uint32_t runs, uint32_t n, int l, bool fuse_out, bool head_x16,
@@ -9397,7 +9627,7 @@ index 1d37c4c..9856fb6 100644
  /* hip_mg_draft_make.c */
  bool mg_df_validate(MgForward *f, const Q4xDflash *df, uint32_t window, Q4xDflashGeometry *gw_out,
 diff --git a/src/model/gguf.c b/src/model/gguf.c
-index 8a95fba..ccb1d6e 100644
+index 8a95fba5..ccb1d6e3 100644
 --- a/src/model/gguf.c
 +++ b/src/model/gguf.c
 @@ -8,6 +8,7 @@
@@ -9427,7 +9657,7 @@ index 8a95fba..ccb1d6e 100644
  
 diff --git a/src/model/meta_int4.c b/src/model/meta_int4.c
 new file mode 100644
-index 0000000..388acf8
+index 00000000..388acf80
 --- /dev/null
 +++ b/src/model/meta_int4.c
 @@ -0,0 +1,2364 @@
@@ -11796,7 +12026,7 @@ index 0000000..388acf8
 +  }
 +}
 diff --git a/src/model/tensor.c b/src/model/tensor.c
-index 8c59332..8a20e06 100644
+index 8c59332d..8a20e067 100644
 --- a/src/model/tensor.c
 +++ b/src/model/tensor.c
 @@ -9,6 +9,7 @@
@@ -11835,7 +12065,7 @@ index 8c59332..8a20e06 100644
    if (fd < 0)
      return false;
 diff --git a/src/q4x/hip_q4x_draft_dflash.c b/src/q4x/hip_q4x_draft_dflash.c
-index 1231385..eb3aa2f 100644
+index 1231385e..eb3aa2fc 100644
 --- a/src/q4x/hip_q4x_draft_dflash.c
 +++ b/src/q4x/hip_q4x_draft_dflash.c
 @@ -89,6 +89,10 @@ static bool q4x_make_host(void *host_ctx, bool use_mm, DfHost *out)
@@ -11850,13 +12080,13 @@ index 1231385..eb3aa2f 100644
    return true;
  }
 diff --git a/src/run/engine_impl.h b/src/run/engine_impl.h
-index 4028d6f..d8a90bf 100644
+index d5526b23..8a06ccb8 100644
 --- a/src/run/engine_impl.h
 +++ b/src/run/engine_impl.h
-@@ -131,6 +131,18 @@ typedef struct OsmosFamily
-   bool (*calib_register)(const void *eng, struct OsmosCalibTap *tap, char err[OSMOS_ERR]);
-   /* optional per-layer residual tap (NULL disables; zero overhead when unset) */
-   void (*tap)(void *eng, OsmosTapFn fn, void *ctx);
+@@ -135,6 +135,18 @@ typedef struct OsmosFamily
+      s->pos without splitting a prompt read at n - 1 (NULL: unsupported, falls back to the (n - 1) + 1 read split) */
+   bool (*can_mark_back)(const void *eng);
+   bool (*mark_save_back)(const void *seq, uint32_t back, void *out, uint64_t bytes, char err[OSMOS_ERR]);
 +  /* optional coupled-sampling batched drafter (NULL: falls back to draft_all) */
 +  bool (*draft_all_samp)(void *eng, OsmosSeq *const *seqs, const int32_t *y, const OsmosSampling *const *samp,
 +                         const uint64_t *pos0, uint32_t n, float conf_min, float cum_min,
@@ -11873,10 +12103,10 @@ index 4028d6f..d8a90bf 100644
  
  /* a sequence's family half (a family's batch reads its sequences' through it) */
 diff --git a/src/run/hip_engine.c b/src/run/hip_engine.c
-index f4dfe36..da57af5 100644
+index 7b711762..a5ad8596 100644
 --- a/src/run/hip_engine.c
 +++ b/src/run/hip_engine.c
-@@ -549,6 +549,22 @@ bool osmos_sample_rows(Osmos *e, uint32_t row0, uint32_t rows, const OsmosSampli
+@@ -554,6 +554,22 @@ bool osmos_sample_rows(Osmos *e, uint32_t row0, uint32_t rows, const OsmosSampli
    return draw_batch_u(e, k.logits + (uint64_t)k.slot[row0] * k.V, rows, k.V, &k, s, seeds, pos, 0, ids, err);
  }
  
@@ -11900,22 +12130,22 @@ index f4dfe36..da57af5 100644
                           uint32_t n, int32_t *id, char err[OSMOS_ERR])
  {
 diff --git a/src/run/hip_engine_ds4.c b/src/run/hip_engine_ds4.c
-index 511dd17..4c062ff 100644
+index 03172bb0..199e48f1 100644
 --- a/src/run/hip_engine_ds4.c
 +++ b/src/run/hip_engine_ds4.c
 @@ -86,7 +86,7 @@ static void *m_open(const OsmosFiles *files, OsmosFacts *facts, char err[OSMOS_E
                           ctx && ctx->type == GGUF_UINT32 ? (uint32_t)ctx->v.u : 0,
                           osmos_stream_round_tokens(geo->n_experts, geo->n_used), (uint32_t)geo->window, true,
                           (uint32_t)geo->n_experts, (uint32_t)geo->n_used, true, false, 0, 0, 0, 0, 0, 0, 0,
--                         (uint32_t)geo->n_layers, (uint32_t)geo->n_embd};
-+                         (uint32_t)geo->n_layers, (uint32_t)geo->n_embd, 0};
+-                         (uint32_t)geo->n_layers, (uint32_t)geo->n_embd, 0};
++                         (uint32_t)geo->n_layers, (uint32_t)geo->n_embd, 0, 0};
    osmos_gguf_bytes(m->g, m->table, &facts->model_bytes, &facts->int4_bytes);
    facts->kv_page_bytes = ds4_kv_page_bytes(geo);
    facts->lane_state_bytes = 512ull << 20;
-@@ -320,4 +320,9 @@ const OsmosFamily osmos_ds4 = {
-     NULL, /* seed_window: facts.seed_window */
-     e_calib_register,
+@@ -322,4 +322,9 @@ const OsmosFamily osmos_ds4 = {
      e_tap,
+     NULL,
+     NULL,
 +    NULL,
 +    NULL,
 +    NULL,
@@ -11923,22 +12153,22 @@ index 511dd17..4c062ff 100644
 +    NULL,
  };
 diff --git a/src/run/hip_engine_hy4.c b/src/run/hip_engine_hy4.c
-index 80719cc..e30a5e6 100644
+index ed914ce5..954b8023 100644
 --- a/src/run/hip_engine_hy4.c
 +++ b/src/run/hip_engine_hy4.c
 @@ -79,7 +79,7 @@ static void *m_open(const OsmosFiles *files, OsmosFacts *facts, char err[OSMOS_E
      return m_close(m), NULL;
    *facts = (OsmosFacts){"hy_v4_flash", (uint32_t)geo->n_vocab, geo->native_ctx, HY4_LOGIT_ROWS, 0, true,
                          (uint32_t)geo->n_experts, (uint32_t)geo->n_used, false, false, 0, 0, 0, 0, 0, 0, 0,
--                        (uint32_t)geo->n_layers, (uint32_t)geo->n_embd};
-+                        (uint32_t)geo->n_layers, (uint32_t)geo->n_embd, 0};
+-                        (uint32_t)geo->n_layers, (uint32_t)geo->n_embd, 0};
++                        (uint32_t)geo->n_layers, (uint32_t)geo->n_embd, 0, 0};
    osmos_gguf_bytes(m->g, NULL, &facts->model_bytes, &facts->int4_bytes);
    facts->kv_page_bytes = hy4_kv_page_bytes(geo, false);
    return m;
-@@ -257,4 +257,9 @@ const OsmosFamily osmos_hy4 = {
-     NULL,
-     e_calib_register,
+@@ -259,4 +259,9 @@ const OsmosFamily osmos_hy4 = {
      e_tap,
+     NULL,
+     NULL,
 +    NULL,
 +    NULL,
 +    NULL,
@@ -11946,22 +12176,22 @@ index 80719cc..e30a5e6 100644
 +    NULL,
  };
 diff --git a/src/run/hip_engine_ink2.c b/src/run/hip_engine_ink2.c
-index 387fee9..f707734 100644
+index 4c4c3ebd..0ae04308 100644
 --- a/src/run/hip_engine_ink2.c
 +++ b/src/run/hip_engine_ink2.c
 @@ -57,7 +57,7 @@ static void *m_open(const OsmosFiles *files, OsmosFacts *facts, char err[OSMOS_E
    *facts = (OsmosFacts){"inkling2", (uint32_t)geo->n_vocab, geo->native_ctx,
                          osmos_stream_round_tokens(geo->n_experts, geo->n_used), geo->native_ctx, true,
                          (uint32_t)geo->n_experts, (uint32_t)geo->n_used, false, false, 0, 0, 0, 0, 0, 0, 0,
--                        (uint32_t)geo->n_layers, (uint32_t)geo->n_embd};
-+                        (uint32_t)geo->n_layers, (uint32_t)geo->n_embd, 0};
+-                        (uint32_t)geo->n_layers, (uint32_t)geo->n_embd, 0};
++                        (uint32_t)geo->n_layers, (uint32_t)geo->n_embd, 0, 0};
    osmos_gguf_bytes(m->g, NULL, &facts->model_bytes, &facts->int4_bytes);
    facts->kv_page_bytes = ink2_kv_page_bytes(geo, true, NULL);
    facts->lane_state_bytes = 64ull << 20; /* linear-attention per-lane recurrent state */
-@@ -345,4 +345,9 @@ const OsmosFamily osmos_ink2 = {
-     e_seed_window,
-     e_calib_register,
+@@ -347,4 +347,9 @@ const OsmosFamily osmos_ink2 = {
      e_tap,
+     NULL,
+     NULL,
 +    NULL,
 +    NULL,
 +    NULL,
@@ -11969,15 +12199,15 @@ index 387fee9..f707734 100644
 +    NULL,
  };
 diff --git a/src/run/hip_engine_lfm3.c b/src/run/hip_engine_lfm3.c
-index e4225cd..32dfe30 100644
+index d22a4656..13d51510 100644
 --- a/src/run/hip_engine_lfm3.c
 +++ b/src/run/hip_engine_lfm3.c
 @@ -76,7 +76,7 @@ static void *m_open(const OsmosFiles *files, OsmosFacts *facts, char err[OSMOS_E
    /* seed_window: a DFlash2 drafter's context the prompt's last Q4X_DFLASH_WINDOW_MAX positions (its sliding window at
       most, the loader's check) - 0 would leave every prompt unseeded, a drafted turn refused */
    *facts = (OsmosFacts){"lfm3", (uint32_t)geo->n_vocab, geo->native_ctx, LFM3_LOGIT_ROWS, Q4X_DFLASH_WINDOW_MAX, false,
--                        0, 0, false, false, 0, 0, 0, 0, 0, 0, 0, (uint32_t)geo->n_layers, (uint32_t)geo->n_embd};
-+                        0, 0, false, false, 0, 0, 0, 0, 0, 0, 0, (uint32_t)geo->n_layers, (uint32_t)geo->n_embd, 0};
+-                        0, 0, false, false, 0, 0, 0, 0, 0, 0, 0, (uint32_t)geo->n_layers, (uint32_t)geo->n_embd, 0};
++                        0, 0, false, false, 0, 0, 0, 0, 0, 0, 0, (uint32_t)geo->n_layers, (uint32_t)geo->n_embd, 0, 0};
    osmos_gguf_bytes(m->g, NULL, &facts->model_bytes, &facts->int4_bytes);
    facts->kv_page_bytes = lfm3_kv_page_bytes(geo, m->lsa != NULL);
    return m;
@@ -11989,10 +12219,14 @@ index e4225cd..32dfe30 100644
  
  /* the round's sequences in passes of LFM3_DRAFT_LANES (lfm3_dflash_draft_all: one drafter pass per chunk, each lane
     bit-exact with drafting it alone) */
-@@ -248,4 +249,9 @@ const OsmosFamily osmos_lfm3 = {
+@@ -248,6 +249,11 @@ const OsmosFamily osmos_lfm3 = {
      e_seed_window,
      e_calib_register,
      e_tap,
+-    NULL,
+-    NULL,
++    NULL, /* can_mark_back */
++    NULL, /* mark_save_back */
 +    NULL, /* draft_all_samp */
 +    s_draft_cap,
 +    NULL, /* draft_tree */
@@ -12000,22 +12234,22 @@ index e4225cd..32dfe30 100644
 +    NULL, /* compact_tree */
  };
 diff --git a/src/run/hip_engine_m5.c b/src/run/hip_engine_m5.c
-index 170fb6a..f1b7dee 100644
+index 774e3cda..9bf186ae 100644
 --- a/src/run/hip_engine_m5.c
 +++ b/src/run/hip_engine_m5.c
-@@ -73,7 +73,7 @@ static void *m_open(const OsmosFiles *files, OsmosFacts *facts, char err[OSMOS_E
+@@ -74,7 +74,7 @@ static void *m_open(const OsmosFiles *files, OsmosFacts *facts, char err[OSMOS_E
    const uint32_t sr = geo->n_moe > 0 ? osmos_stream_round_tokens(geo->n_experts, geo->n_used) : OSMOS_LOGIT_ROWS;
    *facts = (OsmosFacts){"mistral5", (uint32_t)geo->n_vocab, ctx, sr, 0, geo->n_moe > 0, (uint32_t)geo->n_experts,
                          (uint32_t)geo->n_used, false, false, 0, 0, 0, 0, 0, 0, 0, (uint32_t)geo->n_layers,
--                        (uint32_t)geo->n_embd};
-+                        (uint32_t)geo->n_embd, 0};
+-                        (uint32_t)geo->n_embd, 0};
++                        (uint32_t)geo->n_embd, 0, 0};
    facts->seed_window = ctx;
    facts->vision = true, facts->embd = (uint32_t)geo->n_embd;
    osmos_gguf_bytes(m->g, NULL, &facts->model_bytes, &facts->int4_bytes);
-@@ -361,4 +361,9 @@ const OsmosFamily osmos_m5 = {
-     e_seed_window,
-     e_calib_register,
+@@ -374,4 +374,9 @@ const OsmosFamily osmos_m5 = {
      e_tap,
+     e_can_mark_back,
+     s_mark_save_back,
 +    NULL,
 +    NULL,
 +    NULL,
@@ -12023,22 +12257,22 @@ index 170fb6a..f1b7dee 100644
 +    NULL,
  };
 diff --git a/src/run/hip_engine_mc5.c b/src/run/hip_engine_mc5.c
-index 95a225a..ba332d7 100644
+index 4af44a27..172b554f 100644
 --- a/src/run/hip_engine_mc5.c
 +++ b/src/run/hip_engine_mc5.c
 @@ -53,7 +53,7 @@ static void *m_open(const OsmosFiles *files, OsmosFacts *facts, char err[OSMOS_E
    /* seed_window: the drafter's context the prompt's last Q4X_DFLASH_WINDOW_MAX positions (its window at most) */
    *facts = (OsmosFacts){"minicpm5_moe", (uint32_t)geo->n_vocab, geo->native_ctx, MC5_LOGIT_ROWS,
                          Q4X_DFLASH_WINDOW_MAX, true, (uint32_t)geo->n_experts, (uint32_t)geo->n_used, false, false, 0,
--                        0, 0, 0, 0, 0, 0, (uint32_t)geo->n_layers, (uint32_t)geo->n_embd};
-+                        0, 0, 0, 0, 0, 0, (uint32_t)geo->n_layers, (uint32_t)geo->n_embd, 0};
+-                        0, 0, 0, 0, 0, 0, (uint32_t)geo->n_layers, (uint32_t)geo->n_embd, 0};
++                        0, 0, 0, 0, 0, 0, (uint32_t)geo->n_layers, (uint32_t)geo->n_embd, 0, 0};
    osmos_gguf_bytes(m->g, NULL, &facts->model_bytes, &facts->int4_bytes);
    facts->kv_page_bytes =
        2ull * (uint64_t)geo->n_layers * KV_PAGE_TOKENS * q4x_kv_row_bytes((uint32_t)(geo->n_kv_heads * geo->head_dim));
-@@ -219,4 +219,9 @@ const OsmosFamily osmos_mc5 = {
-     e_seed_window,
-     e_calib_register,
+@@ -221,4 +221,9 @@ const OsmosFamily osmos_mc5 = {
      e_tap,
+     NULL,
+     NULL,
 +    NULL,
 +    NULL,
 +    NULL,
@@ -12046,7 +12280,7 @@ index 95a225a..ba332d7 100644
 +    NULL,
  };
 diff --git a/src/run/hip_engine_mg.c b/src/run/hip_engine_mg.c
-index b80b8a4..4c91079 100644
+index 82f8edfb..15214b85 100644
 --- a/src/run/hip_engine_mg.c
 +++ b/src/run/hip_engine_mg.c
 @@ -1,8 +1,11 @@
@@ -12073,8 +12307,8 @@ index b80b8a4..4c91079 100644
    const MgGeometry *geo = &m->w->geo;
    *facts = (OsmosFacts){"muse-glimmer", (uint32_t)geo->n_vocab, geo->native_ctx, MG_LOGIT_ROWS,
                          Q4X_DFLASH_WINDOW_MAX, false, 0, 0, false, true, (uint32_t)geo->n_embd, 0, 0, 0, 0, 0, 0,
--                        (uint32_t)geo->n_layers, (uint32_t)geo->n_embd};
-+                        (uint32_t)geo->n_layers, (uint32_t)geo->n_embd, 0};
+-                        (uint32_t)geo->n_layers, (uint32_t)geo->n_embd, 0};
++                        (uint32_t)geo->n_layers, (uint32_t)geo->n_embd, 0, 0};
    osmos_gguf_bytes(m->g, NULL, &facts->model_bytes, &facts->int4_bytes);
    facts->kv_page_bytes = mg_kv_page_bytes(geo, MG_KV_Q4_1);
 +  facts->kv_q8_page_bytes = mg_kv_page_bytes(geo, MG_KV_Q8_0);
@@ -12184,16 +12418,18 @@ index b80b8a4..4c91079 100644
  static bool e_calib_register(const void *p, struct OsmosCalibTap *tap, char err[OSMOS_ERR])
  {
    return mg_calib_register(fwd(p), tap, err);
-@@ -281,4 +363,15 @@ const OsmosFamily osmos_mg = {
+@@ -281,6 +363,17 @@ const OsmosFamily osmos_mg = {
      e_seed_window,
      e_calib_register,
      e_tap,
++    NULL, /* can_mark_back */
++    NULL, /* mark_save_back */
 +    s_draft_all_samp,
 +    NULL, /* seq_draft_cap */
 +#ifdef OSMOS_CUDA_HIP_RUNTIME_API_H
 +    NULL,
-+    NULL,
-+    NULL,
+     NULL,
+     NULL,
 +#else
 +    s_draft_tree,
 +    e_step_tree,
@@ -12201,22 +12437,22 @@ index b80b8a4..4c91079 100644
 +#endif
  };
 diff --git a/src/run/hip_engine_q4x.c b/src/run/hip_engine_q4x.c
-index f2da036..8e60744 100644
+index 883b3e6e..5d0078b5 100644
 --- a/src/run/hip_engine_q4x.c
 +++ b/src/run/hip_engine_q4x.c
-@@ -77,7 +77,7 @@ static void *m_open(const OsmosFiles *files, OsmosFacts *facts, char err[OSMOS_E
+@@ -78,7 +78,7 @@ static void *m_open(const OsmosFiles *files, OsmosFacts *facts, char err[OSMOS_E
                          geo->native_ctx > 0 ? (uint32_t)geo->native_ctx : 0,
                          osmos_stream_round_tokens(geo->n_experts, geo->n_used), 0, true,
                          (uint32_t)geo->n_experts, (uint32_t)geo->n_used, false, false, 0, 0, 0, 0, 0, 0, 0,
--                        (uint32_t)geo->n_layers, (uint32_t)geo->n_embd};
-+                        (uint32_t)geo->n_layers, (uint32_t)geo->n_embd, 0};
+-                        (uint32_t)geo->n_layers, (uint32_t)geo->n_embd, 0};
++                        (uint32_t)geo->n_layers, (uint32_t)geo->n_embd, 0, 0};
    facts->seed_window = facts->native_ctx; /* the MTP head's cache: every position seeded, as llama.cpp's process() */
    facts->vision = q4x_vision(geo, NULL), facts->embd = (uint32_t)geo->n_embd; /* (interleaved M-RoPE: image rows) */
    osmos_gguf_bytes(m->g, m->table, &facts->model_bytes, &facts->int4_bytes);
-@@ -389,4 +389,9 @@ const OsmosFamily osmos_q4x = {
-     e_seed_window, /* built drafter's window: DFlash2's sliding window (2048), or MTP's native_ctx */
-     e_calib_register,
+@@ -406,4 +406,9 @@ const OsmosFamily osmos_q4x = {
      e_tap,
+     e_can_mark_back,
+     s_mark_save_back,
 +    NULL,
 +    NULL,
 +    NULL,
@@ -12224,7 +12460,7 @@ index f2da036..8e60744 100644
 +    NULL,
  };
 diff --git a/src/run/hip_engine_seq.c b/src/run/hip_engine_seq.c
-index f5470db..64ed2d6 100644
+index 3d863695..54a9d8c4 100644
 --- a/src/run/hip_engine_seq.c
 +++ b/src/run/hip_engine_seq.c
 @@ -1,5 +1,6 @@
@@ -12234,7 +12470,7 @@ index f5470db..64ed2d6 100644
  #include <stdlib.h>
  #include <string.h>
  #include "engine_impl.h"
-@@ -130,6 +131,19 @@ bool oseq_draft_ready(const OsmosSeq *s)
+@@ -142,6 +143,19 @@ bool oseq_draft_ready(const OsmosSeq *s)
    return s->e->fam->seq_draft_ready ? s->e->fam->seq_draft_ready(s->impl) : true;
  }
  
@@ -12254,7 +12490,7 @@ index f5470db..64ed2d6 100644
  bool oseq_seed(OsmosSeq *s, int32_t from, int32_t to, char err[OSMOS_ERR])
  {
    osmos_clear(err); /* (osmos/err.h: an earlier failure's cause never reported as this one's) */
-@@ -179,9 +193,9 @@ int oseq_draft(OsmosSeq *s, int32_t y, float conf_min, float cum_min, int32_t dr
+@@ -191,9 +205,9 @@ int oseq_draft(OsmosSeq *s, int32_t y, float conf_min, float cum_min, int32_t dr
    return count;
  }
  
@@ -12267,7 +12503,7 @@ index f5470db..64ed2d6 100644
  {
    osmos_clear(err);
    if (!s || !y || !n || !drafts || !conf || !counts || !s[0] || !osmos_block(s[0]->e))
-@@ -198,7 +212,70 @@ bool oseq_draft_all(OsmosSeq *const *s, const int32_t *y, uint32_t n, float conf
+@@ -210,7 +224,70 @@ bool oseq_draft_all(OsmosSeq *const *s, const int32_t *y, uint32_t n, float conf
        if (s[j] == s[i])
          return osmos_fail(err, "a sequence twice");
    }
@@ -12340,7 +12576,7 @@ index f5470db..64ed2d6 100644
 +  return engine_named(s->e->fam, err, s->e->fam->compact_tree(s->impl, path, keep, err));
 +}
 diff --git a/src/run/hip_gpu.c b/src/run/hip_gpu.c
-index 5d65f68..4cbcfcf 100644
+index 5d65f68d..4cbcfcf1 100644
 --- a/src/run/hip_gpu.c
 +++ b/src/run/hip_gpu.c
 @@ -194,7 +194,21 @@ bool gpu_auto_devices(uint64_t need, int *out, uint32_t cap, uint32_t *n)
@@ -12367,7 +12603,7 @@ index 5d65f68..4cbcfcf 100644
  bool gpu_alive(void) { return hipDeviceSynchronize() == hipSuccess; }
  
 diff --git a/src/text/chat_muse_parse.c b/src/text/chat_muse_parse.c
-index affbb15..5abace1 100644
+index affbb159..5abace13 100644
 --- a/src/text/chat_muse_parse.c
 +++ b/src/text/chat_muse_parse.c
 @@ -109,9 +109,21 @@ static const Json *muse_arg_schema(const Json *tools, const char *fn, size_t fn_
@@ -12440,7 +12676,7 @@ index affbb15..5abace1 100644
          ok = osmos_fail(err, "malformed or unclosed <atem:parameter>");
          break;
 diff --git a/src/vision/hip_vision.c b/src/vision/hip_vision.c
-index 37d5913..dcf39fe 100644
+index 37d5913f..dcf39fe6 100644
 --- a/src/vision/hip_vision.c
 +++ b/src/vision/hip_vision.c
 @@ -14,6 +14,7 @@
@@ -12535,7 +12771,7 @@ index 37d5913..dcf39fe 100644
      {
        const MmprojLayer *s = &m->layer[i];
 diff --git a/src/vision/hip_vision_muse.c b/src/vision/hip_vision_muse.c
-index 0619268..e366828 100644
+index 06192681..e366828c 100644
 --- a/src/vision/hip_vision_muse.c
 +++ b/src/vision/hip_vision_muse.c
 @@ -115,17 +115,37 @@ static bool block_muse(OsmosVision *v, const VitLayer *L, uint32_t layer_idx, ui
@@ -12644,7 +12880,7 @@ index 0619268..e366828 100644
  }
  
 diff --git a/src/vision/mmproj.c b/src/vision/mmproj.c
-index bc646c3..3fe8948 100644
+index bc646c31..3fe8948e 100644
 --- a/src/vision/mmproj.c
 +++ b/src/vision/mmproj.c
 @@ -6,6 +6,7 @@
@@ -12665,7 +12901,7 @@ index bc646c3..3fe8948 100644
      return NULL;
    Mmproj *m = calloc(1, sizeof *m);
 diff --git a/tests/gpu/test_fq4_gpu.hip b/tests/gpu/test_fq4_gpu.hip
-index bd110a4..db1ba3d 100644
+index bd110a4e..c8b341fe 100644
 --- a/tests/gpu/test_fq4_gpu.hip
 +++ b/tests/gpu/test_fq4_gpu.hip
 @@ -17,6 +17,8 @@ extern "C" {
@@ -12677,7 +12913,27 @@ index bd110a4..db1ba3d 100644
  #include "osmos/gpu/quant.h"
  #include "osmos/model/qtype.h"
  }
-@@ -594,23 +596,31 @@ static void test_mg_qk_rope_kv_fast() {
+@@ -326,6 +328,19 @@ static void test_fq4_w4a8_invariance() {
+       CHECK(std::memcmp(ya.data(), y1.data(), m * R * sizeof(float)) == 0);
+       CHECK(std::memcmp(ya.data() + m * R, y1.data(), m * R * sizeof(float)) == 0);
+     }
++    // Non-64-aligned rows (32 and 48) on m=15 exercise fq4_wmma_blds_m16_kernel coal_ok cta_tiles < 4 + canary
++    for (uint32_t Rsub : {32u, 48u}) {
++      constexpr uint32_t MSUB = 15u;
++      std::vector<float> ys(MSUB * R, -12345.0f);
++      CHECK(hipMemcpy(dy_big, ys.data(), ys.size() * sizeof(float), hipMemcpyHostToDevice) == hipSuccess);
++      CHECK(fq4_mat(dfq4, Rsub, C, &act, MSUB, dy_big, R, nullptr));
++      CHECK(hipDeviceSynchronize() == hipSuccess);
++      CHECK(hipMemcpy(ys.data(), dy_big, ys.size() * sizeof(float), hipMemcpyDeviceToHost) == hipSuccess);
++      for (uint32_t t = 0; t < MSUB; t++) {
++        CHECK(std::memcmp(&ys[(size_t) t * R], &y1[(size_t) t * R], Rsub * sizeof(float)) == 0);
++        for (uint32_t c = Rsub; c < R; c++) CHECK(ys[(size_t) t * R + c] == -12345.0f);
++      }
++    }
+     CHECK(hipFree(dy_big) == hipSuccess);
+   }
+ 
+@@ -594,23 +609,31 @@ static void test_mg_qk_rope_kv_fast() {
        CHECK(mg_qk_rope_kv_runs(&r1, 1u, H, HKV, HD, dwq, dwk, 1e-5f, swas[m], 500000.0f, fmts[m], swas[m] ? RING : 0u,
                                 swas[m] ? 0u : PAGE, nullptr));
      }
@@ -12725,7 +12981,7 @@ index bd110a4..db1ba3d 100644
      CHECK(hipFree(dkc1) == hipSuccess && hipFree(dvc1) == hipSuccess && hipFree(dkc2) == hipSuccess &&
            hipFree(dvc2) == hipSuccess);
    }
-@@ -787,16 +797,31 @@ static void test_fq4_tma_ws_large_prefill() {
+@@ -787,16 +810,31 @@ static void test_fq4_tma_ws_large_prefill() {
    CHECK(std::memcmp(ygot.data(), yref.data(), (size_t) M * R * 4) == 0);
    for (size_t i = (size_t) M * R; i < ygot.size(); i++) CHECK(std::memcmp(&ygot[i], &canary_f, 4) == 0);
  
@@ -12767,7 +13023,7 @@ index bd110a4..db1ba3d 100644
  
    // 3) Fused Gate+Up+SwiGLU TMA-WS (part != NULL) + canary check
    std::vector<int8_t> qgot((size_t) CAP * R, (int8_t) 0x5A);
-@@ -825,6 +850,430 @@ static void test_fq4_tma_ws_large_prefill() {
+@@ -825,6 +863,430 @@ static void test_fq4_tma_ws_large_prefill() {
          hipFree(dosx2) == hipSuccess && hipFree(doxs2) == hipSuccess && hipFree(dpart) == hipSuccess);
  }
  
@@ -13198,7 +13454,7 @@ index bd110a4..db1ba3d 100644
  int main() {
    std::printf("[test_fq4_gpu] start\n");
    int devices = 0;
-@@ -835,6 +1284,11 @@ int main() {
+@@ -835,6 +1297,11 @@ int main() {
    test_q4_1();
    test_fq4_w4a8_invariance();
    test_fq4_tma_ws_large_prefill();
@@ -13211,7 +13467,7 @@ index bd110a4..db1ba3d 100644
    test_scale_softcap();
    test_nan_subnormal_and_guards();
 diff --git a/tests/gpu/test_mg_attn_gpu.hip b/tests/gpu/test_mg_attn_gpu.hip
-index fa0c069..bccc461 100644
+index fa0c0693..bccc4612 100644
 --- a/tests/gpu/test_mg_attn_gpu.hip
 +++ b/tests/gpu/test_mg_attn_gpu.hip
 @@ -175,7 +175,7 @@ static void test_mode(bool is_swa, AttnRows fmt, uint32_t total_len, uint32_t wi
@@ -13864,7 +14120,7 @@ index fa0c069..bccc461 100644
    // window + step slots keep every key a query of the step reads, wrapping many times
    test_mode(true, ATTN_ROWS_F16, 700, 96, 160);
 diff --git a/tests/gpu/test_mg_dflash_gpu.hip b/tests/gpu/test_mg_dflash_gpu.hip
-index e579b3e..0ea4de7 100644
+index e579b3ee..0ea4de7c 100644
 --- a/tests/gpu/test_mg_dflash_gpu.hip
 +++ b/tests/gpu/test_mg_dflash_gpu.hip
 @@ -17,6 +17,7 @@
@@ -14100,7 +14356,7 @@ index e579b3e..0ea4de7 100644
    std::string out_txt;
    for (int32_t id : got) {
 diff --git a/tests/gpu/test_mg_vision_gpu.hip b/tests/gpu/test_mg_vision_gpu.hip
-index 74d709d..df065ba 100644
+index 74d709dc..df065bad 100644
 --- a/tests/gpu/test_mg_vision_gpu.hip
 +++ b/tests/gpu/test_mg_vision_gpu.hip
 @@ -337,9 +337,12 @@ static void check_embeds(const OsmosVisionEmbeds& e, const char* label) {
@@ -14136,7 +14392,7 @@ index 74d709d..df065ba 100644
      CHECK(oseq_seed(s_fresh, 0, (int32_t) n_prompt, err));
      while (fresh_toks.size() < plain_toks.size()) {
 diff --git a/tests/gpu/test_quant_gpu.hip b/tests/gpu/test_quant_gpu.hip
-index f1df8ed..6a45155 100644
+index f1df8ed1..6a45155d 100644
 --- a/tests/gpu/test_quant_gpu.hip
 +++ b/tests/gpu/test_quant_gpu.hip
 @@ -140,6 +140,69 @@ static void check_q4_0_f16_exhaustive() {
@@ -14218,7 +14474,7 @@ index f1df8ed..6a45155 100644
    check_q2_0_f16_exhaustive();
    check_mxfp4_f16_exhaustive();
 diff --git a/tests/gpu/test_sample_gpu.hip b/tests/gpu/test_sample_gpu.hip
-index 324951b..97ed03b 100644
+index 324951be..97ed03bd 100644
 --- a/tests/gpu/test_sample_gpu.hip
 +++ b/tests/gpu/test_sample_gpu.hip
 @@ -323,6 +323,68 @@ int main() {
@@ -14291,7 +14547,7 @@ index 324951b..97ed03b 100644
    std::printf("[test_sample_gpu] ok\n");
    return 0;
 diff --git a/tests/gpu/test_vit_ops_gpu.hip b/tests/gpu/test_vit_ops_gpu.hip
-index 399baf8..e1543b0 100644
+index 399baf85..e1543b06 100644
 --- a/tests/gpu/test_vit_ops_gpu.hip
 +++ b/tests/gpu/test_vit_ops_gpu.hip
 @@ -272,6 +272,52 @@ static void fused_bf16() {
@@ -14430,7 +14686,7 @@ index 399baf8..e1543b0 100644
  
  static void swiglu_scaled() {
 diff --git a/tests/test_api_safety.c b/tests/test_api_safety.c
-index 6a53588..4e43856 100644
+index ba8ab9e7..2e7d766b 100644
 --- a/tests/test_api_safety.c
 +++ b/tests/test_api_safety.c
 @@ -1425,7 +1425,7 @@ static void test_0352_api_hardening(void)
@@ -14443,7 +14699,7 @@ index 6a53588..4e43856 100644
      CHECK(!ok && srv_err && strstr(err, "malformed IMG") != NULL);
      CHECK(dt < 1000);
 diff --git a/tests/test_mg_weights.c b/tests/test_mg_weights.c
-index 5ad6b40..66393c8 100644
+index 5ad6b409..66393c80 100644
 --- a/tests/test_mg_weights.c
 +++ b/tests/test_mg_weights.c
 @@ -13,6 +13,7 @@
@@ -14550,18 +14806,18 @@ index 5ad6b40..66393c8 100644
    printf("[test_mg_weights] ok\n");
    return 0;
 diff --git a/tests/test_serve_conv.c b/tests/test_serve_conv.c
-index b7bb744..3b63f94 100644
+index 4238134b..89b58804 100644
 --- a/tests/test_serve_conv.c
 +++ b/tests/test_serve_conv.c
-@@ -47,6 +47,7 @@ static int g_save_calls = 0;
- bool gpu_alive(void) { return true; }
+@@ -49,6 +49,7 @@ bool gpu_alive(void) { return true; }
  bool osmos_reads_apart(const Osmos *e) { return e && e->apart; }
+ bool osmos_can_mark_back(const Osmos *e) { return e && e->can_mark_back; }
  uint32_t osmos_block(const Osmos *e) { return e ? e->block : 0; }
 +bool osmos_kv_full(const Osmos *e) { (void)e; return false; }
  
  bool osmos_sample_batch(Osmos *e, uint32_t row0, uint32_t rows, const OsmosSampling *s, uint64_t pos0, int32_t *ids,
                          char err[OSMOS_ERR])
-@@ -57,6 +58,35 @@ bool osmos_sample_batch(Osmos *e, uint32_t row0, uint32_t rows, const OsmosSampl
+@@ -59,6 +60,35 @@ bool osmos_sample_batch(Osmos *e, uint32_t row0, uint32_t rows, const OsmosSampl
    return true;
  }
  
@@ -14598,7 +14854,7 @@ index b7bb744..3b63f94 100644
                         const uint64_t *pos, int32_t *ids, char err[OSMOS_ERR])
  {
 diff --git a/tests/test_serve_safety.c b/tests/test_serve_safety.c
-index 048dda0..b84ac3b 100644
+index 8b971dfa..510fd760 100644
 --- a/tests/test_serve_safety.c
 +++ b/tests/test_serve_safety.c
 @@ -46,6 +46,7 @@ struct Osmos
@@ -14609,7 +14865,7 @@ index 048dda0..b84ac3b 100644
    uint32_t pass_batch_reads;        /* multi-run reads let through before fail_batch_reads_kv_full starts */
    uint32_t fail_batch_reads_kv_full; /* then this many multi-run reads refused KV-full (a pool full no plan foresaw) */
    uint32_t read_delay_us;           /* optional mock prefill piece latency so stdin_reader queues sibling GENs */
-@@ -436,6 +437,7 @@ bool osmos_sample_except(Osmos *e, uint32_t row, const OsmosSampling *s, uint64_
+@@ -448,6 +449,7 @@ bool osmos_sample_except(Osmos *e, uint32_t row, const OsmosSampling *s, uint64_
  }
  
  bool oseq_draft_ready(const OsmosSeq *s) { return s && s->e && s->e->block > 0; }
@@ -14617,7 +14873,7 @@ index 048dda0..b84ac3b 100644
  
  bool oseq_seed(OsmosSeq *s, int32_t from, int32_t to, char err[OSMOS_ERR])
  {
-@@ -490,6 +492,43 @@ bool oseq_draft_all(OsmosSeq *const *s, const int32_t *y, uint32_t n, float conf
+@@ -502,6 +504,43 @@ bool oseq_draft_all(OsmosSeq *const *s, const int32_t *y, uint32_t n, float conf
    return true;
  }
  
@@ -14661,7 +14917,7 @@ index 048dda0..b84ac3b 100644
  /* ---- Temp directory helper with recursive cleanup ---- */
  
  static void rm_rf(const char *path)
-@@ -1612,6 +1651,41 @@ static void test_multi_and_round(void)
+@@ -1627,6 +1666,41 @@ static void test_multi_and_round(void)
          free(m_pr.wait);
        }
      }
@@ -14703,8 +14959,8 @@ index 048dda0..b84ac3b 100644
    }
    printf("  multi/round: S2/S4/S5/S6/S9/S10, 0-ULP draft-cap/seed-skip, greedy coalescing, fatal exit & SRPT ok\n");
  }
-@@ -1943,6 +2017,173 @@ static void test_adapter_cli_overrides(void)
-   assert(!serve_cli_parse(7, bad_lay, &a, err));
+@@ -2060,6 +2134,173 @@ static void test_auto_stream_ngram(void)
+   printf("  auto stream_ngram (CLI --no-stream-ngram + deterministic VRAM policy) ok\n");
  }
  
 +static bool pl_test_boundary(int32_t tok, void *ctx)
@@ -14877,31 +15133,31 @@ index 048dda0..b84ac3b 100644
  int main(void)
  {
    signal(SIGPIPE, SIG_IGN); /* as osmos-serve does */
-@@ -1952,6 +2193,7 @@ int main(void)
-   test_cli();
-   test_cli_dense_quant();
+@@ -2071,6 +2312,7 @@ int main(void)
    test_adapter_cli_overrides();
+   test_no_cache_prompt();
+   test_auto_stream_ngram();
 +  test_prompt_lookup();
    test_fit_hint();
    test_images_rows();
    test_multi_and_round();
 diff --git a/tools/api/api.h b/tools/api/api.h
-index 067c290..2347146 100644
+index 5b310eb8..1371a09f 100644
 --- a/tools/api/api.h
 +++ b/tools/api/api.h
 @@ -155,8 +155,8 @@ typedef struct GenImg
- Run *engine_run(Engine *e, const int32_t *ids, size_t n, unsigned max_new, unsigned mark, const Sampling *s,
-                 char err[OSMOS_ERR]);
+ Run *engine_run(Engine *e, const int32_t *ids, size_t n, unsigned max_new, unsigned mark, bool no_cache,
+                 const Sampling *s, char err[OSMOS_ERR]);
  Run *engine_open(Engine *e, char err[OSMOS_ERR]);
 -bool engine_image(Engine *e, Run *r, uint64_t hash, const char *path, unsigned grid[3], bool *server_err,
 -                  char err[OSMOS_ERR]);
 +bool engine_image(Engine *e, Run *r, uint64_t hash, const char *path, int client_fd, unsigned grid[3],
 +                  bool *server_err, char err[OSMOS_ERR]);
- void engine_gen(Engine *e, Run *r, const int32_t *ids, size_t n, unsigned max_new, unsigned mark, const Sampling *s,
-                 const GenImg *img, size_t k);
+ void engine_gen(Engine *e, Run *r, const int32_t *ids, size_t n, unsigned max_new, unsigned mark, bool no_cache,
+                 const Sampling *s, const GenImg *img, size_t k);
  bool engine_stop(Engine *e, Run *r);
 diff --git a/tools/api/chat.c b/tools/api/chat.c
-index abc8bb3..79795ec 100644
+index 4be445dc..337ef645 100644
 --- a/tools/api/chat.c
 +++ b/tools/api/chat.c
 @@ -103,11 +103,12 @@ static int32_t *with_images(Api *a, int client_fd, int32_t *ids, size_t *n, unsi
@@ -14982,7 +15238,7 @@ index abc8bb3..79795ec 100644
    {
      if (rq.stream)
 diff --git a/tools/api/engine.c b/tools/api/engine.c
-index 2002a50..cf1ea25 100644
+index 2002a50b..cf1ea254 100644
 --- a/tools/api/engine.c
 +++ b/tools/api/engine.c
 @@ -172,9 +172,25 @@ bool engine_send_msg(Engine *e, const char *msg, size_t w, int timeout_ms, bool
@@ -15013,7 +15269,7 @@ index 2002a50..cf1ea25 100644
  }
  
 diff --git a/tools/api/engine_cmd.c b/tools/api/engine_cmd.c
-index 0fd1513..c47ebbd 100644
+index 661f7636..6e6eddee 100644
 --- a/tools/api/engine_cmd.c
 +++ b/tools/api/engine_cmd.c
 @@ -5,7 +5,9 @@
@@ -15080,7 +15336,7 @@ index 0fd1513..c47ebbd 100644
  }
  
 diff --git a/tools/api/image.c b/tools/api/image.c
-index 7ac131d..80bda9f 100644
+index 7ac131d6..80bda9f6 100644
 --- a/tools/api/image.c
 +++ b/tools/api/image.c
 @@ -29,6 +29,8 @@ static const Json *url_of(const Json *p)
@@ -15093,7 +15349,7 @@ index 7ac131d..80bda9f 100644
  }
  
 diff --git a/tools/api/json_tree.c b/tools/api/json_tree.c
-index 9aab7cb..2b0e44b 100644
+index 9aab7cbf..2b0e44b7 100644
 --- a/tools/api/json_tree.c
 +++ b/tools/api/json_tree.c
 @@ -177,7 +177,7 @@ Json *json_clone_message(const Json *m, const JsonMsgClone *opt, size_t *rem, bo
@@ -15115,7 +15371,7 @@ index 9aab7cb..2b0e44b 100644
        val = json_new_string("system", 6, rem, budget_hit);
      else if (!opt->on_field || !opt->on_field(mk, mkl, m->item[i], &val, rem, budget_hit, err))
 diff --git a/tools/api/loop.c b/tools/api/loop.c
-index 8a1f87a..9ffbe57 100644
+index 8a1f87a1..9ffbe57c 100644
 --- a/tools/api/loop.c
 +++ b/tools/api/loop.c
 @@ -222,6 +222,8 @@ static unsigned unchanged_turn_run(const Json *ms, CallCache *cc)
@@ -15148,7 +15404,7 @@ index 8a1f87a..9ffbe57 100644
  }
  
 diff --git a/tools/api/loop_match.c b/tools/api/loop_match.c
-index 7c97439..d65b1b3 100644
+index 7c974396..d65b1b3f 100644
 --- a/tools/api/loop_match.c
 +++ b/tools/api/loop_match.c
 @@ -131,14 +131,27 @@ bool loop_match_calls(const Json *ms, size_t i, size_t end, const Json *c, size_
@@ -15244,7 +15500,7 @@ index 7c97439..d65b1b3 100644
      free(keys);
    if (groups != gstk)
 diff --git a/tools/api/reply.h b/tools/api/reply.h
-index ea2a3aa..e3e0dc6 100644
+index ea2a3aaf..e3e0dc6f 100644
 --- a/tools/api/reply.h
 +++ b/tools/api/reply.h
 @@ -20,7 +20,7 @@ void reply_stream_end(Answer *s, const Request *rq, const Run *r, const Json *m,
@@ -15257,7 +15513,7 @@ index ea2a3aa..e3e0dc6 100644
  #define REPLY_KEEPALIVE_MS 15000 /* SSE keep-alive comment interval when no bytes have been flushed */
  #define REPLY_STOP_DRAIN_MS 5000 /* bounded wait for engine cancel ack after STOP */
 diff --git a/tools/api/request.h b/tools/api/request.h
-index ad30acd..ad6bce1 100644
+index e175a426..727ebdae 100644
 --- a/tools/api/request.h
 +++ b/tools/api/request.h
 @@ -109,6 +109,7 @@ void json_msg_reasoning_flags(const Json *m, bool *has_rc, bool *drop_rc);
@@ -15274,7 +15530,7 @@ index ad30acd..ad6bce1 100644
  bool request_messages(const Json *msgs, size_t budget, Json **out, char err[OSMOS_ERR]);
 +bool request_messages_keep_dev(const Json *msgs, size_t budget, bool keep_dev, Json **out, char err[OSMOS_ERR]);
 diff --git a/tools/api/request_family.c b/tools/api/request_family.c
-index e87da7c..3494cce 100644
+index e87da7c5..3494cce6 100644
 --- a/tools/api/request_family.c
 +++ b/tools/api/request_family.c
 @@ -16,14 +16,19 @@ static bool effort_short_str(const Json *eff, size_t cap)
@@ -15307,7 +15563,7 @@ index e87da7c..3494cce 100644
 +  return finish_family_opts(body, r, true, err);
  }
 diff --git a/tools/api/request_messages.c b/tools/api/request_messages.c
-index b130f44..689ac8d 100644
+index b130f44d..689ac8d0 100644
 --- a/tools/api/request_messages.c
 +++ b/tools/api/request_messages.c
 @@ -139,14 +139,14 @@ static bool clone_msg_field(const char *k, size_t kl, const Json *v, Json **val_
@@ -15337,10 +15593,10 @@ index b130f44..689ac8d 100644
 +  return request_messages_keep_dev(msgs, budget, false, out, err);
 +}
 diff --git a/tools/serve/cli.c b/tools/serve/cli.c
-index bd0bcc9..1d004c3 100644
+index 36ec6683..61979534 100644
 --- a/tools/serve/cli.c
 +++ b/tools/serve/cli.c
-@@ -188,6 +188,7 @@ void serve_cli_print_help(FILE *out)
+@@ -189,6 +189,7 @@ void serve_cli_print_help(FILE *out)
          "  --draft-max N              Max drafts per lane per round (0..16; 0=drafter block)\n"
          "  --draft-cum F              Cumulative draft confidence floor in [0, 1] (0=default)\n"
          "  --no-draft-depth           Disable adaptive draft depth gating\n"
@@ -15348,7 +15604,7 @@ index bd0bcc9..1d004c3 100644
          "  --drafter-feature <feat>   DFlash2 tap feature when absent in GGUF (mean|hc_mixed)\n"
          "  --vision <mmproj>          Native GPU vision projector GGUF\n"
          "  --vision-tokens N          Max merged vision patches per image (default 4096 Qwen & Muse / 3025 Pixtral,\n"
-@@ -243,6 +244,7 @@ bool serve_cli_parse(int argc, char **argv, ServeArgs *a, char err[OSMOS_ERR])
+@@ -246,6 +247,7 @@ bool serve_cli_parse(int argc, char **argv, ServeArgs *a, char err[OSMOS_ERR])
        {"--q8-dense", &a->q8_dense},
        {"--q5k-dense", &a->q5k_dense},
        {"--no-draft-depth", &a->no_draft_depth},
@@ -15357,21 +15613,20 @@ index bd0bcc9..1d004c3 100644
        {"--stats", &a->stats},
        {"--no-slots", &a->no_slots},
 diff --git a/tools/serve/cli.h b/tools/serve/cli.h
-index ba1023f..12e3fff 100644
+index 1a0e3f96..77873e0e 100644
 --- a/tools/serve/cli.h
 +++ b/tools/serve/cli.h
-@@ -19,7 +19,8 @@ typedef struct SlotFlags
- typedef struct ServeArgs
+@@ -20,7 +20,7 @@ typedef struct ServeArgs
  {
    bool want_help, want_version;
--  bool no_guess, stream_ngram, kv_q8, kv_q4, no_int8, int4, int4_dense, q8_dense, q5k_dense, no_draft_depth, profile, stats;
-+  bool no_guess, stream_ngram, kv_q8, kv_q4, no_int8, int4, int4_dense, q8_dense, q5k_dense, no_draft_depth,
-+      no_prompt_lookup, profile, stats;
-   bool no_slots, no_fit_hint, recur_prompt_split, recur_cd_first, framed;
+   bool no_guess, stream_ngram, no_stream_ngram, kv_q8, kv_q4, no_int8, int4, int4_dense, q8_dense, q5k_dense,
+-      no_draft_depth, profile, stats;
++      no_draft_depth, no_prompt_lookup, profile, stats;
+   bool no_slots, no_cache_prompt, no_fit_hint, recur_prompt_split, recur_cd_first, framed;
    const char *model, *engram, *picks, *dspark, *drafter_feature, *overlay, *lsa, *adapter, *adapter_layers, *devices,
        *calib;
 diff --git a/tools/serve/kv_sched.c b/tools/serve/kv_sched.c
-index ef7441e..f5d7b67 100644
+index ef7441e9..f5d7b676 100644
 --- a/tools/serve/kv_sched.c
 +++ b/tools/serve/kv_sched.c
 @@ -62,6 +62,7 @@ uint32_t multi_reclaim_idle(Multi *m, uint32_t want, int skip_lane)
@@ -15415,10 +15670,10 @@ index ef7441e..f5d7b67 100644
  
  uint32_t multi_piece_need_k(const Lane *ln, uint32_t k, uint32_t pt)
 diff --git a/tools/serve/main.c b/tools/serve/main.c
-index fc45c23..e4b14ed 100644
+index 4740f2c2..44cf4096 100644
 --- a/tools/serve/main.c
 +++ b/tools/serve/main.c
-@@ -219,7 +219,9 @@ int main(int argc, char **argv)
+@@ -287,10 +287,14 @@ int main(int argc, char **argv)
      goto cleanup;
    }
    sv.vision_reserve = enc_reserve;
@@ -15428,20 +15683,15 @@ index fc45c23..e4b14ed 100644
 +  sv.no_prompt_lookup = a.no_prompt_lookup;
    sv.read_batch_cap = fx.read_batch_cap;
    const uint64_t build_fill = sat_add_u64(sv.ram_kept, enc_reserve);
-   uint64_t weight_est = (a.int4 && !a.int4_dense && fx.int4_bytes) ? fx.int4_bytes : fx.model_bytes;
-@@ -233,7 +235,9 @@ int main(int argc, char **argv)
-       (!a.kv_bytes && !a.kv_tokens && a.lanes > 1)
-           ? kv_vram_room(a.devices, sv.ram_kept, enc_reserve, a.lanes, fx.lane_state_bytes, weight_est)
-           : 0;
 -  const uint64_t kv_page_b = (a.kv_q4 && fx.kv_q4_page_bytes) ? fx.kv_q4_page_bytes : fx.kv_page_bytes;
 +  const uint64_t kv_page_b = (a.kv_q4 && fx.kv_q4_page_bytes)   ? fx.kv_q4_page_bytes
 +                             : (a.kv_q8 && fx.kv_q8_page_bytes) ? fx.kv_q8_page_bytes
 +                                                                : fx.kv_page_bytes;
-   const uint32_t auto_kv = serve_auto_kv_tokens(sv.max_ctx, a.lanes, start_room, weight_est, kv_page_b,
-                                                 a.budget_bytes, fx.streams);
-   const OsmosOptions o = {.max_ctx = sv.max_ctx,
+   uint64_t weight_est = (a.int4 && !a.int4_dense && fx.int4_bytes) ? fx.int4_bytes : fx.model_bytes;
+   bool stream_ngram = a.stream_ngram;
+   if (!a.stream_ngram && !a.no_stream_ngram && fx.engram_bytes)
 diff --git a/tools/serve/multi.c b/tools/serve/multi.c
-index 08977ac..55283fc 100644
+index 2667f1d5..e43f9f8e 100644
 --- a/tools/serve/multi.c
 +++ b/tools/serve/multi.c
 @@ -1,5 +1,6 @@
@@ -15505,7 +15755,7 @@ index 08977ac..55283fc 100644
    ln->st = IDLE, ln->used = 0;
    char fwhy[OSMOS_ERR] = "";
    if (!conv_failed(ln->c, m->sv, fwhy))
-@@ -220,6 +261,9 @@ static void admit(Multi *m, const LaneMatch *lm, Gen *g, double saved_t0)
+@@ -222,6 +263,9 @@ static void admit(Multi *m, const LaneMatch *lm, Gen *g, double saved_t0)
  {
    Lane *ln = &m->lane[lm->lane];
    osmos_clear(ln->c->err);
@@ -15515,7 +15765,7 @@ index 08977ac..55283fc 100644
    ln->g = *g, ln->st = READING, ln->produced = ln->accepted = ln->drafted = 0;
    const double now = now_ms();
    ln->t0 = saved_t0 > 0.0 ? saved_t0 : now;
-@@ -243,6 +287,9 @@ static void admit(Multi *m, const LaneMatch *lm, Gen *g, double saved_t0)
+@@ -262,6 +306,9 @@ static void admit(Multi *m, const LaneMatch *lm, Gen *g, double saved_t0)
      lane_fail(m, ln);
      return;
    }
@@ -15525,7 +15775,7 @@ index 08977ac..55283fc 100644
    ln->reused = ln->c->held.n;
  }
  
-@@ -329,15 +376,19 @@ static void stop_lanes(Multi *m, bool all, long long rid, bool drop_wait)
+@@ -351,15 +398,19 @@ static void stop_lanes(Multi *m, bool all, long long rid, bool drop_wait)
      Lane *ln = &m->lane[i];
      if (ln->st == IDLE || (!all && ln->g.rid != rid))
        continue;
@@ -15552,7 +15802,7 @@ index 08977ac..55283fc 100644
        }
      }
      lane_finish_q(m, ln, "cancel");
-@@ -510,9 +561,30 @@ static void turn(void *scope)
+@@ -532,9 +583,30 @@ static void turn(void *scope)
    }
    const bool read_ok = reading && (!answering || multi_can_read_piece(m));
    if (answering && (!read_ok || m->last_piece))
@@ -15585,7 +15835,7 @@ index 08977ac..55283fc 100644
    if (m->fatal || m->stdout_closed || engine_stopped(m->evt))
      return;
    answering = false;
-@@ -543,6 +615,15 @@ int serve_multi_fd(Server *sv, Conv *lanes, int n, bool framed, int in_fd, bool
+@@ -565,6 +637,15 @@ int serve_multi_fd(Server *sv, Conv *lanes, int n, bool framed, int in_fd, bool
    m.reader.wake_rfd = m.reader.wake_wfd = -1; /* (zeroed fds are stdin's: a failure before the reader's init is not
                                                    to tear down fd 0) */
    m.sv = sv, m.n = n, m.framed = framed, m.wait_bytes_max = SERVE_WAIT_BYTES_MAX;
@@ -15601,7 +15851,7 @@ index 08977ac..55283fc 100644
    m.kv_pages = sv->kv_pages, m.kv_page_tokens = sv->kv_page_tokens;
    if (!m.kv_pages && !m.kv_page_tokens)
    {
-@@ -560,7 +641,10 @@ int serve_multi_fd(Server *sv, Conv *lanes, int n, bool framed, int in_fd, bool
+@@ -582,7 +663,10 @@ int serve_multi_fd(Server *sv, Conv *lanes, int n, bool framed, int in_fd, bool
      return fprintf(stderr, "osmos-serve: the lanes could not be made\n"), SERVE_SETUP;
    }
    for (int i = 0; i < n; i++)
@@ -15612,7 +15862,7 @@ index 08977ac..55283fc 100644
    sv->img.cap_max = ((uint32_t)n + SERVE_IMG_EXTRA_LANES) * GEN_IMAGES_MAX;
    if (!sv->img.bytes_max)
      sv->img.bytes_max = SERVE_IMG_BYTES_MAX;
-@@ -582,6 +666,7 @@ int serve_multi_fd(Server *sv, Conv *lanes, int n, bool framed, int in_fd, bool
+@@ -604,6 +688,7 @@ int serve_multi_fd(Server *sv, Conv *lanes, int n, bool framed, int in_fd, bool
      if (!m.fatal && m.lane[i].st == READING && !conv_cancel_read(m.lane[i].c, sv))
        (void)conv_restart(m.lane[i].c, sv);
      gen_free(&m.lane[i].g);
@@ -15621,7 +15871,7 @@ index 08977ac..55283fc 100644
    for (int k = 0; k < m.nwait; k++)
      gen_free(multi_wait_at(&m, k));
 diff --git a/tools/serve/multi.h b/tools/serve/multi.h
-index d8e12b3..661dd90 100644
+index d8e12b3c..661dd901 100644
 --- a/tools/serve/multi.h
 +++ b/tools/serve/multi.h
 @@ -8,6 +8,7 @@
@@ -15676,7 +15926,7 @@ index d8e12b3..661dd90 100644
                              const float (*cf)[OSMOS_MAX_BLOCK], int *take);
  void round_all(Multi *m);
 diff --git a/tools/serve/prefill.c b/tools/serve/prefill.c
-index 9dbdffd..2d7425f 100644
+index 9dbdffd4..2d7425f6 100644
 --- a/tools/serve/prefill.c
 +++ b/tools/serve/prefill.c
 @@ -66,6 +66,7 @@ static void finish_prefill_one(Multi *m, Lane *ln, uint32_t row, bool pre_picked
@@ -15788,7 +16038,7 @@ index 9dbdffd..2d7425f 100644
  }
 diff --git a/tools/serve/prompt_lookup.c b/tools/serve/prompt_lookup.c
 new file mode 100644
-index 0000000..a0d2c55
+index 00000000..a0d2c556
 --- /dev/null
 +++ b/tools/serve/prompt_lookup.c
 @@ -0,0 +1,306 @@
@@ -16100,7 +16350,7 @@ index 0000000..a0d2c55
 +}
 diff --git a/tools/serve/prompt_lookup.h b/tools/serve/prompt_lookup.h
 new file mode 100644
-index 0000000..ec8ae98
+index 00000000..ec8ae980
 --- /dev/null
 +++ b/tools/serve/prompt_lookup.h
 @@ -0,0 +1,50 @@
@@ -16155,7 +16405,7 @@ index 0000000..ec8ae98
 +size_t pl_find(const PromptLookup *pl, const int32_t *committed, size_t n, int32_t anchor, size_t min_match,
 +               size_t max_draft, bool (*is_boundary)(int32_t tok, void *ctx), void *bctx, size_t *out_start);
 diff --git a/tools/serve/round.c b/tools/serve/round.c
-index d1947ea..698c272 100644
+index d1947eac..698c2724 100644
 --- a/tools/serve/round.c
 +++ b/tools/serve/round.c
 @@ -129,6 +129,201 @@ static bool sample_lane_rows(Multi *m, const Entry *e, const int32_t *toks, int3
@@ -16394,7 +16644,7 @@ index d1947ea..698c272 100644
      cap[j] = go[j]->g.spec ? round_lane_cap(m, go[j], kd[j]) : 0;
    const uint32_t slack = (int)sv->round_tokens > n ? sv->round_tokens - (uint32_t)n : 0;
 diff --git a/tools/serve/round_plan.c b/tools/serve/round_plan.c
-index 0006998..42bfc39 100644
+index e6ee4cf7..20605b45 100644
 --- a/tools/serve/round_plan.c
 +++ b/tools/serve/round_plan.c
 @@ -70,19 +70,139 @@ void round_ensure_decode_pages(Multi *m)
@@ -16551,7 +16801,7 @@ index 0006998..42bfc39 100644
        continue;
      if (m->kv_pages)
      {
-@@ -124,7 +245,113 @@ int round_plan_lanes(Multi *m, Lane **go, int32_t (*dr)[OSMOS_MAX_BLOCK], float
+@@ -124,16 +245,123 @@ int round_plan_lanes(Multi *m, Lane **go, int32_t (*dr)[OSMOS_MAX_BLOCK], float
          need_draft += allow;
        }
      }
@@ -16666,16 +16916,19 @@ index 0006998..42bfc39 100644
    }
    int cnt[MAX_LANES];
    char err[OSMOS_ERR] = "";
-@@ -133,7 +360,7 @@ int round_plan_lanes(Multi *m, Lane **go, int32_t (*dr)[OSMOS_MAX_BLOCK], float
-                             : draft_lane_cum_min_for((uint32_t)n, block, m->sv->whole, m->sv->resident_frac,
-                                                      OSMOS_DRAFT_CUM_MIN);
+   const float cum_min = m->sv->draft_cum > 0.0f
+                             ? m->sv->draft_cum
+-                            : draft_lane_cum_min_for((uint32_t)n, block, m->sv->whole, m->sv->discrete,
++                            : draft_lane_cum_min_for((uint32_t)n, block, m->sv->whole,
++                                                     m->sv->discrete || m->sv->is_muse,
+                                                      m->sv->resident_frac, OSMOS_DRAFT_CUM_MIN);
    const float conf_min = cum_min < OSMOS_DRAFT_CONF_MIN ? cum_min : OSMOS_DRAFT_CONF_MIN;
 -  if (nd && !oseq_draft_all(ds, ys, (uint32_t)nd, conf_min, cum_min, dr, cf, cnt, err))
 +  if (nd && !oseq_draft_all_samp(ds, ys, samps, spos, (uint32_t)nd, conf_min, cum_min, d_dr, d_cf, cnt, err))
    {
      if (osmos_kv_full(m->sv->e))
        return *need1_out = need1, n; /* drafting is optional: skip drafts on KV pressure, keep every lane alive */
-@@ -141,25 +368,35 @@ int round_plan_lanes(Multi *m, Lane **go, int32_t (*dr)[OSMOS_MAX_BLOCK], float
+@@ -141,25 +369,35 @@ int round_plan_lanes(Multi *m, Lane **go, int32_t (*dr)[OSMOS_MAX_BLOCK], float
      int k_ok[MAX_LANES] = {0};
      int32_t dr_ok[MAX_LANES][OSMOS_MAX_BLOCK];
      float cf_ok[MAX_LANES][OSMOS_MAX_BLOCK];
@@ -16719,7 +16972,7 @@ index 0006998..42bfc39 100644
          }
        }
      int kept = 0;
-@@ -189,14 +426,14 @@ int round_plan_lanes(Multi *m, Lane **go, int32_t (*dr)[OSMOS_MAX_BLOCK], float
+@@ -189,14 +427,14 @@ int round_plan_lanes(Multi *m, Lane **go, int32_t (*dr)[OSMOS_MAX_BLOCK], float
      *need1_out = need1_kept;
      return m->fatal ? 0 : kept;
    }
@@ -16739,10 +16992,10 @@ index 0006998..42bfc39 100644
    }
    *need1_out = need1;
 diff --git a/tools/serve/serve.h b/tools/serve/serve.h
-index 6f8c964..f47597d 100644
+index ea3ba275..94bce491 100644
 --- a/tools/serve/serve.h
 +++ b/tools/serve/serve.h
-@@ -106,6 +106,9 @@ typedef struct Server
+@@ -107,6 +107,9 @@ typedef struct Server
    AnswerRule answer; /* --answer-after's: no end before a turn's answer has begun (blank NULL: off) */
    Images img;        /* images given, their source (--vision or --vision-rows) */
    uint32_t embd;     /* an image row's width (OsmosFacts' embd) */
@@ -16753,7 +17006,7 @@ index 6f8c964..f47597d 100644
  
  typedef struct Point
 diff --git a/tools/serve/vision.c b/tools/serve/vision.c
-index fab37f1..5cc6a36 100644
+index fab37f1c..5cc6a360 100644
 --- a/tools/serve/vision.c
 +++ b/tools/serve/vision.c
 @@ -104,7 +104,7 @@ static void cache_put(Encoder *c, uint64_t hash, uint64_t hash2, size_t src_len,

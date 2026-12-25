@@ -844,7 +844,7 @@ index 2d51ec39..82dea223 100644
          for (uint32_t j = 0; j < nq; j++)
            merges[n_mrg++] = {stp.out ? stp.out + (uint64_t) (q0 + j) * qs : nullptr, stp.x16, stp.overflow,
 diff --git a/kernels/attn_core_mg16.h b/kernels/attn_core_mg16.h
-index 61832e4b..d608c1a5 100644
+index 61832e4b..4ac9722c 100644
 --- a/kernels/attn_core_mg16.h
 +++ b/kernels/attn_core_mg16.h
 @@ -5,6 +5,7 @@
@@ -2428,7 +2428,7 @@ index 61832e4b..d608c1a5 100644
          }
        }
        tasks[n_task++] = tk;
-@@ -2161,6 +3178,467 @@ inline bool run_many(const AttnCoreDesc& d, const AttnStep* steps, uint32_t n_st
+@@ -2161,6 +3178,486 @@ inline bool run_many(const AttnCoreDesc& d, const AttnStep* steps, uint32_t n_st
    return flush();
  }
  
@@ -2490,8 +2490,12 @@ index 61832e4b..d608c1a5 100644
 +    _Float16 tree_v[16u + kTreeMax][kRowLds];
 +  } sh;
 +
++  __shared__ __attribute__((aligned(16))) MgTreeSlice s_td;
++  if (tid == 0u) s_td = td;
++  __syncthreads();
++
 +  osmos_fb qa[kCols];
-+  const uint32_t p = wave < slice_nt ? (gr.pos0 + (uint32_t) td.depth[wave]) : gr.pos0;
++  const uint32_t p = wave < slice_nt ? (gr.pos0 + (uint32_t) s_td.depth[wave]) : gr.pos0;
 +  const uint32_t lo = (SWA && p + 1u > window) ? (p + 1u - window) : 0u;
 +  const uint32_t c0 = chunk_of_pos(lo, SWA), c1 = chunk_of_pos(p, SWA), nc = c1 - c0 + 1u;
 +  const bool active = (wave < slice_nt) && (chunk >= c0) && (chunk <= c1);
@@ -2507,7 +2511,8 @@ index 61832e4b..d608c1a5 100644
 +  const bool one_page = !SWA && (!gr.pages || (1u << page_shift) >= clen);
 +  const uint64_t p0_off = one_page ? phys_row(k0, 0u, gr.pages, page_shift) * row : 0ull;
 +  auto pre_row_off = [&](uint32_t pk) -> uint64_t {
-+    return one_page ? (p0_off + (uint64_t) (pk - k0) * row) : (phys_row(pk, ring_slots, gr.pages, page_shift) * row);
++    if constexpr (SWA) return (uint64_t) (pk % ring_slots) * row;
++    return one_page ? (p0_off + (uint64_t) (pk - k0) * row) : (phys_row(pk, 0u, gr.pages, page_shift) * row);
 +  };
 +
 +  SoftmaxState sm{};
@@ -2637,7 +2642,7 @@ index 61832e4b..d608c1a5 100644
 +        slot = gr.pos0 + u;
 +      }
 +      *(uint4*) (sh.tree_v[r] + d) =
-+          valid ? load8_f16<FMT>(vc_h + phys_row_lane(slot, ring_slots, gr.pages, page_shift) * row, d) : zero4;
++          valid ? load8_f16<FMT>(vc_h + (SWA ? (uint64_t) (slot % ring_slots) : phys_row_lane(slot, 0u, gr.pages, page_shift)) * row, d) : zero4;
 +    }
 +    __syncthreads();
 +
@@ -2651,8 +2656,16 @@ index 61832e4b..d608c1a5 100644
 +      f8 s0 = {};
 +      const uint32_t pk = kb + hrow;
 +      const bool k_ok = (pk >= t_lo && pk < t_hi);
-+      const uint32_t slot = k_ok ? ((pk < gr.pos0) ? pk : (gr.pos0 + (uint32_t) td.anc[wave][pk - gr.pos0])) : 0u;
-+      const uint8_t* bk = k_ok ? (kc_h + phys_row_lane(slot, ring_slots, gr.pages, page_shift) * row) : nullptr;
++      const uint32_t slot = k_ok ? ((pk < gr.pos0) ? pk : (gr.pos0 + (uint32_t) s_td.anc[wave][pk - gr.pos0])) : 0u;
++      const uint8_t* bk = k_ok ? (kc_h + (SWA ? (uint64_t) (slot % ring_slots) : phys_row_lane(slot, 0u, gr.pages, page_shift)) * row) : nullptr;
++      auto q_pair = [&](int blk, osmos_fb& q_ev, osmos_fb& q_od) {
++        switch (blk) {
++          case 0: q_ev = qa[0]; q_od = qa[1]; break;
++          case 1: q_ev = qa[2]; q_od = qa[3]; break;
++          case 2: q_ev = qa[4]; q_od = qa[5]; break;
++          default: q_ev = qa[6]; q_od = qa[7]; break;
++        }
++      };
 +      if constexpr (FMT == Fmt::Q4_1) {
 +#pragma unroll 1
 +        for (int blk = 0; blk < 4; blk++) {
@@ -2673,8 +2686,10 @@ index 61832e4b..d608c1a5 100644
 +          attn_g16::u32x8 oth;
 +#pragma unroll
 +          for (int w = 0; w < 8; w++) oth[w] = osmos_other_half_u(mine[w]);
-+          s0 = osmos_mma(__builtin_bit_cast(osmos_fa, hf ? oth : mine), qa[2 * blk], s0);
-+          s0 = osmos_mma(__builtin_bit_cast(osmos_fa, hf ? mine : oth), qa[2 * blk + 1], s0);
++          osmos_fb q_ev, q_od;
++          q_pair(blk, q_ev, q_od);
++          s0 = osmos_mma(__builtin_bit_cast(osmos_fa, hf ? oth : mine), q_ev, s0);
++          s0 = osmos_mma(__builtin_bit_cast(osmos_fa, hf ? mine : oth), q_od, s0);
 +        }
 +      } else if constexpr (FMT == Fmt::Q8_0) {
 +#pragma unroll 1
@@ -2695,8 +2710,10 @@ index 61832e4b..d608c1a5 100644
 +          attn_g16::u32x8 oth;
 +#pragma unroll
 +          for (int w = 0; w < 8; w++) oth[w] = osmos_other_half_u(mine[w]);
-+          s0 = osmos_mma(__builtin_bit_cast(osmos_fa, hf ? oth : mine), qa[2 * blk], s0);
-+          s0 = osmos_mma(__builtin_bit_cast(osmos_fa, hf ? mine : oth), qa[2 * blk + 1], s0);
++          osmos_fb q_ev, q_od;
++          q_pair(blk, q_ev, q_od);
++          s0 = osmos_mma(__builtin_bit_cast(osmos_fa, hf ? oth : mine), q_ev, s0);
++          s0 = osmos_mma(__builtin_bit_cast(osmos_fa, hf ? mine : oth), q_od, s0);
 +        }
 +      } else {
 +#pragma unroll 1
@@ -2712,8 +2729,10 @@ index 61832e4b..d608c1a5 100644
 +          attn_g16::u32x8 oth;
 +#pragma unroll
 +          for (int w = 0; w < 8; w++) oth[w] = osmos_other_half_u(mine[w]);
-+          s0 = osmos_mma(__builtin_bit_cast(osmos_fa, hf ? oth : mine), qa[2 * blk], s0);
-+          s0 = osmos_mma(__builtin_bit_cast(osmos_fa, hf ? mine : oth), qa[2 * blk + 1], s0);
++          osmos_fb q_ev, q_od;
++          q_pair(blk, q_ev, q_od);
++          s0 = osmos_mma(__builtin_bit_cast(osmos_fa, hf ? oth : mine), q_ev, s0);
++          s0 = osmos_mma(__builtin_bit_cast(osmos_fa, hf ? mine : oth), q_od, s0);
 +        }
 +      }
 +
@@ -2728,7 +2747,7 @@ index 61832e4b..d608c1a5 100644
 +        else if (kb + j < gr.pos0)
 +          vsrc[j] = (int8_t) ((kb + j) - kb_tail0);
 +        else
-+          vsrc[j] = (int8_t) (16u + (uint32_t) td.anc[wave][(kb + j) - gr.pos0]);
++          vsrc[j] = (int8_t) (16u + (uint32_t) s_td.anc[wave][(kb + j) - gr.pos0]);
 +      }
 +#pragma unroll
 +      for (int c = 0; c < kCols; c++) {
@@ -2896,7 +2915,7 @@ index 61832e4b..d608c1a5 100644
  template <Fmt FMT, bool SWA>
  inline bool launch_ctrl_t(const AttnMg16Ctrl& ctrl, uint32_t heads, uint32_t kv_heads, uint32_t window,
                            uint32_t ring_slots, uint32_t psh, uint32_t gate_span, float scale, float* ml, float* po,
-@@ -2193,13 +3671,14 @@ inline bool run_ctrl(const AttnCoreDesc& d, const AttnMg16Ctrl& ctrl, float* scr
+@@ -2193,13 +3690,14 @@ inline bool run_ctrl(const AttnCoreDesc& d, const AttnMg16Ctrl& ctrl, float* scr
                       hipStream_t stream) {
    if (!scratch || d.dk != kHead || d.dv != kHead || !d.kv_heads || d.heads % d.kv_heads ||
        d.heads / d.kv_heads != kTile || d.gate == ATTN_GATE_NONE ||
@@ -2913,7 +2932,7 @@ index 61832e4b..d608c1a5 100644
    const bool swa = d.window != 0;
    if (swa) {
      if (!ctrl.swa_k_slab || !ctrl.swa_v_slab || !ctrl.swa_layer_bytes || (ctrl.max_len > 1u && d.slots < kStep))
-@@ -2213,17 +3692,24 @@ inline bool run_ctrl(const AttnCoreDesc& d, const AttnMg16Ctrl& ctrl, float* scr
+@@ -2213,17 +3711,24 @@ inline bool run_ctrl(const AttnCoreDesc& d, const AttnMg16Ctrl& ctrl, float* scr
    if ((uint64_t) ctrl.n_tok * (uint64_t) ctrl.max_ch > cap_chunks) return false;
    float* ml = scratch;
    float* po = scratch + cap_chunks * d.heads * 2;
@@ -2987,7 +3006,7 @@ index 0cc27d86..e60ae0e4 100644
                                         uint32_t hrow, uint32_t hf, uint32_t chunk_base, uint32_t nc, uint32_t chunk,
                                         const SoftmaxState& st, const f8 o[kCols]) {
 diff --git a/kernels/fq4.hip b/kernels/fq4.hip
-index c4b05e05..bf678b58 100644
+index c4b05e05..edaa7225 100644
 --- a/kernels/fq4.hip
 +++ b/kernels/fq4.hip
 @@ -109,6 +109,87 @@ __global__ __launch_bounds__(256) void repack_q4k_kernel(const uint8_t* __restri
@@ -4080,6 +4099,15 @@ index c4b05e05..bf678b58 100644
    return ok();
  #endif
  }
+@@ -3681,7 +4355,7 @@ extern "C" bool fq4_gate_up_swiglu(const void* wg, const void* wu, uint32_t rows
+   if (out_act->part) {
+     const uint64_t tot = (uint64_t) n * ob;
+     if (!launches::grid_ok(tot)) return false;
+-    if (n <= 32u || (n > 64u && n <= 512u)) {
++    if (n <= 32u) {
+       const uint32_t nt_blks = (n + 31u) / 32u;
+       if (nt_blks > launches::kMaxGridY) return false;
+       fq4_gate_up_swiglu_split<2, 4, 16><<<dim3(ob * 4u, nt_blks), 256, 0, st(stream)>>>(
 @@ -3690,9 +4364,15 @@ extern "C" bool fq4_gate_up_swiglu(const void* wg, const void* wu, uint32_t rows
      } else {
        const uint32_t nt_blks = (n + 63u) / 64u;
@@ -4901,7 +4929,7 @@ index 35e7cba8..e174181b 100644
    hi = __builtin_bit_cast(uint32_t, __hfma2(__hadd2(__builtin_bit_cast(__half2, h1), bias), d2, m2));
  }
 diff --git a/kernels/q4x_dflash.hip b/kernels/q4x_dflash.hip
-index c5081d1f..d468d6f3 100644
+index c5081d1f..703321d6 100644
 --- a/kernels/q4x_dflash.hip
 +++ b/kernels/q4x_dflash.hip
 @@ -646,10 +646,25 @@ __device__ inline void wave_topk_offer(float& v_top, int32_t& i_top, float& tv,
@@ -5128,13 +5156,14 @@ index c5081d1f..d468d6f3 100644
  }
  
  // 1 wave (32 threads) per lane: cooperatively precomputes ph[r] = q8(pred[prev][r]) * hp[j][r] into LDS in 256-float
-@@ -765,11 +876,427 @@ __device__ __forceinline__ void q4k_sub(const uint4& hdr, uint32_t g, float& d_o
+@@ -765,11 +876,451 @@ __device__ __forceinline__ void q4k_sub(const uint4& hdr, uint32_t g, float& d_o
    ndm_out = -quant::mul(quant::f16(dd >> 16), (float) mn);
  }
  
 -// 16-warp (512-thread) coalesced candidate selector: 1 warp per candidate (k <= 16) bursts 512-byte coalesced
 -// succ[cand] chunks into LDS/SMEM in parallel while threads 0..255 build ph[0..255], then lane 0 of each warp
 -// accumulates in exact ascending i = 0..rank-1 order (0-ULP bit-exact, ~10x faster on BF16 rank=256).
+-template <int CB>
 +#if !defined(__CUDACC__)
 +constexpr uint32_t kSelWave = 32;
 +constexpr uint32_t kSelSampMax = 16;
@@ -5155,16 +5184,31 @@ index c5081d1f..d468d6f3 100644
 +  return (float) (mix(seed ^ mix(position)) >> 40) * 0x1p-24f;
 +}
 +
++// HIP 16-warp (512-thread) coalesced candidate selector: 1 warp per candidate (k <= 16) bursts succ[cand] chunks
++// into LDS in parallel while threads 0..255 build ph[0..255], then lane 0 accumulates in exact ascending i=0..rank-1
++// order (0-ULP bit-exact). HAS_SAMP stores sorting/sampling scratch in LDS to eliminate all VGPR spills.
 +template <int CB, bool HAS_SAMP>
-+__global__ __launch_bounds__(kSelWave) void select_lanes_kernel(
+ __global__ __launch_bounds__(512) void select_lanes_kernel(
 +    const float* __restrict__ val, const int32_t* __restrict__ idx, uint32_t rows, uint32_t k,
 +    const float* __restrict__ hp, uint32_t rank, const uint8_t* __restrict__ pred, const uint8_t* __restrict__ succ,
 +    uint32_t vocab, const int32_t* __restrict__ anchors, int32_t anchor0, float post_softcap, SelSampBatch samp_b,
 +    int32_t* __restrict__ path, float* __restrict__ sel_prob) {
 +  __shared__ float ph[kSelStage];
-+  __shared__ float lsc[kSelWave];
-+  __shared__ int32_t lid[kSelWave];
-+  const uint32_t ln = blockIdx.x, lane = threadIdx.x;
++  __shared__ __attribute__((aligned(16))) uint16_t sh_bf16[Q4X_DF_TOPK][CB == kCbBf16 ? kSelStage : 1];
++  __shared__ int8_t sh_q8[Q4X_DF_TOPK][CB == kCbQ8 ? kSelStage : 1];
++  __shared__ float sh_q8s[Q4X_DF_TOPK][CB == kCbQ8 ? (kSelStage / Q4X_KV_BLOCK) : 1];
++  __shared__ __attribute__((aligned(16))) uint32_t sh_q4[Q4X_DF_TOPK][CB == kCbQ4K ? (QTYPE_Q4_K_BYTES / 4u) : 1];
++  __shared__ float sh_sc[Q4X_DF_TOPK];
++  __shared__ int32_t sh_bc[Q4X_DF_TOPK];
++  __shared__ int32_t sh_lid[HAS_SAMP ? Q4X_DF_TOPK : 1];
++  __shared__ uint32_t sh_ord[HAS_SAMP ? Q4X_DF_TOPK : 1];
++  __shared__ float sh_p[HAS_SAMP ? Q4X_DF_TOPK : 1];
++  __shared__ uint32_t sh_pbits[HAS_SAMP ? Q4X_DF_TOPK : 1];
++  __shared__ uint32_t sh_kord[HAS_SAMP ? Q4X_DF_TOPK : 1];
++  __shared__ uint64_t sh_qm[HAS_SAMP ? Q4X_DF_TOPK : 1];
++  __shared__ int32_t sh_pick;
++
++  const uint32_t ln = blockIdx.x, tid = threadIdx.x, warp = tid >> 5, lane = tid & 31u;
 +  const uint64_t rb = CB == kCbBf16 ? (uint64_t) rank * 2u
 +                      : CB == kCbQ4K ? (uint64_t) (rank / QTYPE_Q4_K_VALUES) * QTYPE_Q4_K_BYTES
 +                                     : (uint64_t) (rank / Q4X_KV_BLOCK) * Q4X_KV_BLOCK_BYTES;
@@ -5176,10 +5220,11 @@ index c5081d1f..d468d6f3 100644
 +  float* lprob = sel_prob ? (sel_prob + row_off) : nullptr;
 +  int32_t prev = anchors ? anchors[ln] : anchor0;
 +  const bool do_samp = HAS_SAMP && ln < samp_b.count && samp_b.s[ln].temperature > 0.0f;
++
 +  for (uint32_t j = 0; j < rows; j++) {
 +    const bool prev_ok = prev >= 0 && (uint32_t) prev < vocab;
-+    const int32_t cand = lane < k ? lidx[(uint64_t) j * k + lane] : -1;
-+    const bool cand_ok = prev_ok && lane < k && cand >= 0 && (uint32_t) cand < vocab;
++    const int32_t cand = warp < k ? lidx[(uint64_t) j * k + warp] : -1;
++    const bool cand_ok = prev_ok && warp < k && cand >= 0 && (uint32_t) cand < vocab;
 +    const uint8_t* p_row = prev_ok ? pred + (uint64_t) (uint32_t) prev * rb : nullptr;
 +    const uint8_t* s_row = cand_ok ? succ + (uint64_t) (uint32_t) cand * rb : nullptr;
 +    const float* hp_j = lhp + (uint64_t) j * rank;
@@ -5188,33 +5233,51 @@ index c5081d1f..d468d6f3 100644
 +      for (uint32_t r0 = 0; r0 < rank; r0 += kSelStage) {
 +        const uint32_t chunk = rank - r0 < kSelStage ? rank - r0 : kSelStage;
 +        const uint32_t nblk = chunk / Q4X_KV_BLOCK;
-+        if constexpr (CB == kCbQ4K) {
-+          const uint8_t* pb = p_row + (uint64_t) (r0 / QTYPE_Q4_K_VALUES) * QTYPE_Q4_K_BYTES;
-+          const uint4 hdr = *(const uint4*) pb;
-+          for (uint32_t b = 0; b < 8u; b++) {
++        if (tid < chunk) {
++          if constexpr (CB == kCbBf16) {
++            const float pv = __uint_as_float((uint32_t) ((const uint16_t*) p_row)[r0 + tid] << 16);
++            ph[tid] = pv * hp_j[r0 + tid];
++          } else if constexpr (CB == kCbQ4K) {
++            const uint8_t* pb = p_row + (uint64_t) (r0 / QTYPE_Q4_K_VALUES) * QTYPE_Q4_K_BYTES;
++            const uint4 hdr = *(const uint4*) pb;
++            const uint32_t b = tid >> 5, bi = tid & 31u;
 +            float d, ndm;
 +            q4k_sub(hdr, b, d, ndm);
-+            const int q = (int) ((pb[16u + (b >> 1) * 32u + lane] >> (4u * (b & 1u))) & 0x0Fu);
-+            const uint32_t off = b * 32u;
-+            ph[off + lane] = fmaf(d, (float) q, ndm) * hp_j[r0 + off + lane];
++            const int q = (int) ((pb[16u + (b >> 1) * 32u + bi] >> (4u * (b & 1u))) & 0x0Fu);
++            ph[tid] = fmaf(d, (float) q, ndm) * hp_j[r0 + tid];
++          } else {
++            const uint32_t b = tid / Q4X_KV_BLOCK, bi = tid & (Q4X_KV_BLOCK - 1u);
++            const uint8_t* pb = p_row + (uint64_t) (r0 / Q4X_KV_BLOCK + b) * Q4X_KV_BLOCK_BYTES;
++            const float ps = __half2float(*(const __half*) pb);
++            ph[tid] = (ps * (float) (int8_t) pb[2u + bi]) * hp_j[r0 + tid];
 +          }
-+        } else {
-+          for (uint32_t b = 0; b < nblk; b++) {
-+            const uint32_t off = b * Q4X_KV_BLOCK;
-+            if constexpr (CB == kCbBf16) {
-+              const float pv = __uint_as_float((uint32_t) ((const uint16_t*) p_row)[r0 + off + lane] << 16);
-+              ph[off + lane] = pv * hp_j[r0 + off + lane];
++        }
++        if (cand_ok) {
++          if constexpr (CB == kCbBf16) {
++            const uint16_t* sp = (const uint16_t*) s_row + r0;
++            if (chunk == kSelStage && (((uintptr_t) sp) & 15u) == 0u) {
++              ((uint4*) sh_bf16[warp])[lane] = ((const uint4*) sp)[lane];
 +            } else {
-+              const uint8_t* pb = p_row + (uint64_t) ((r0 + off) / Q4X_KV_BLOCK) * Q4X_KV_BLOCK_BYTES;
-+              const float ps = __half2float(*(const __half*) pb);
-+              ph[off + lane] = (ps * (float) (int8_t) pb[2 + lane]) * hp_j[r0 + off + lane];
++              for (uint32_t off = lane; off < chunk; off += 32u) sh_bf16[warp][off] = sp[off];
++            }
++          } else if constexpr (CB == kCbQ4K) {
++            const uint32_t* sp = (const uint32_t*) (s_row + (uint64_t) (r0 / QTYPE_Q4_K_VALUES) * QTYPE_Q4_K_BYTES);
++            for (uint32_t off = lane; off < QTYPE_Q4_K_BYTES / 4u; off += 32u) sh_q4[warp][off] = sp[off];
++          } else {
++            for (uint32_t b = 0; b < nblk; b++) {
++              const uint8_t* sb = s_row + (uint64_t) (r0 / Q4X_KV_BLOCK + b) * Q4X_KV_BLOCK_BYTES;
++              if (lane == 0u) sh_q8s[warp][b] = __half2float(*(const __half*) sb);
++              sh_q8[warp][b * Q4X_KV_BLOCK + lane] = (int8_t) sb[2u + lane];
 +            }
 +          }
 +        }
 +        __syncthreads();
-+        if (cand_ok) {
-+          if constexpr (CB == kCbQ4K) {
-+            const uint8_t* sb = s_row + (uint64_t) (r0 / QTYPE_Q4_K_VALUES) * QTYPE_Q4_K_BYTES;
++        if (cand_ok && lane == 0u) {
++          if constexpr (CB == kCbBf16) {
++            for (uint32_t i = 0; i < chunk; i++)
++              s = s + ph[i] * __uint_as_float((uint32_t) sh_bf16[warp][i] << 16);
++          } else if constexpr (CB == kCbQ4K) {
++            const uint8_t* sb = (const uint8_t*) sh_q4[warp];
 +            const uint4 hdr = *(const uint4*) sb;
 +            for (uint32_t b = 0; b < 8u; b++) {
 +              float d, ndm;
@@ -5227,115 +5290,106 @@ index c5081d1f..d468d6f3 100644
 +            }
 +          } else {
 +            for (uint32_t b = 0; b < nblk; b++) {
++              const float ss = sh_q8s[warp][b];
 +              const uint32_t off = b * Q4X_KV_BLOCK;
-+              if constexpr (CB == kCbBf16) {
-+                const uint16_t* sb = (const uint16_t*) s_row + r0 + off;
 +#pragma unroll 8
-+                for (uint32_t i = 0; i < Q4X_KV_BLOCK; i++)
-+                  s = s + ph[off + i] * __uint_as_float((uint32_t) sb[i] << 16);
-+              } else {
-+                const uint8_t* sb = s_row + (uint64_t) ((r0 + off) / Q4X_KV_BLOCK) * Q4X_KV_BLOCK_BYTES;
-+                const float ss = __half2float(*(const __half*) sb);
-+                const uint8_t* q8 = sb + 2;
-+#pragma unroll
-+                for (uint32_t i = 0; i < Q4X_KV_BLOCK; i += 4u) {
-+                  uint32_t w4;
-+                  __builtin_memcpy(&w4, q8 + i, 4);
-+                  s = s + ph[off + i + 0u] * (ss * (float) (int8_t) (w4 & 0xffu));
-+                  s = s + ph[off + i + 1u] * (ss * (float) (int8_t) ((w4 >> 8) & 0xffu));
-+                  s = s + ph[off + i + 2u] * (ss * (float) (int8_t) ((w4 >> 16) & 0xffu));
-+                  s = s + ph[off + i + 3u] * (ss * (float) (int8_t) ((w4 >> 24) & 0xffu));
-+                }
-+              }
++              for (uint32_t i = 0; i < Q4X_KV_BLOCK; i++)
++                s = s + ph[off + i] * (ss * (float) sh_q8[warp][off + i]);
 +            }
 +          }
 +        }
 +        __syncthreads();
 +      }
 +    }
-+    float sc = -INFINITY;
-+    int32_t best_c = INT32_MAX;
-+    if (cand_ok) {
-+      float v = lval[(uint64_t) j * k + lane] + s;
-+      if (post_softcap > 0.0f) v = post_softcap * tanhf(v / post_softcap);
-+      if (!isnan(v)) sc = v, best_c = (int32_t) lane;
-+    }
-+    int32_t pick = -1;
-+    float chosen_prob = 0.0f;
-+    if (!do_samp) {
-+      // wave-wide best (highest finite/inf score, lowest candidate index on ties; INT32_MAX means no valid candidate)
-+      for (int o = 16; o > 0; o >>= 1) {
-+        const float os = __shfl_xor(sc, o, 32);
-+        const int32_t oc = __shfl_xor(best_c, o, 32);
-+        if (oc != INT32_MAX && (best_c == INT32_MAX || os > sc || (os == sc && oc < best_c))) sc = os, best_c = oc;
++    if (lane == 0u && warp < Q4X_DF_TOPK) {
++      float sc = -INFINITY;
++      int32_t bc = INT32_MAX;
++      int32_t ld = -1;
++      if (cand_ok) {
++        float v = lval[(uint64_t) j * k + warp] + s;
++        if (post_softcap > 0.0f) v = post_softcap * tanhf(v / post_softcap);
++        if (!isnan(v)) sc = v, bc = (int32_t) warp, ld = cand;
 +      }
-+      pick = best_c != INT32_MAX ? lidx[(uint64_t) j * k + (uint32_t) best_c] : -1;
-+    } else {
-+      lsc[lane] = (best_c != INT32_MAX) ? sc : -INFINITY;
-+      lid[lane] = (best_c != INT32_MAX) ? cand : -1;
-+      __syncthreads();
-+      if (lane == 0) {
++      sh_sc[warp] = sc;
++      sh_bc[warp] = bc;
++      if constexpr (HAS_SAMP) sh_lid[warp] = ld;
++    }
++    __syncthreads();
++    if (!do_samp) {
++      if (warp == 0u) {
++        float sc = lane < k ? sh_sc[lane] : -INFINITY;
++        int32_t best_c = lane < k ? sh_bc[lane] : INT32_MAX;
++        for (int o = 16; o > 0; o >>= 1) {
++          const float os = __shfl_xor(sc, o, 32);
++          const int32_t oc = __shfl_xor(best_c, o, 32);
++          if (oc != INT32_MAX && (best_c == INT32_MAX || os > sc || (os == sc && oc < best_c))) sc = os, best_c = oc;
++        }
++        if (lane == 0u) {
++          const int32_t pick = best_c != INT32_MAX ? lidx[(uint64_t) j * k + (uint32_t) best_c] : -1;
++          lpath[j] = pick;
++          sh_pick = pick;
++        }
++      }
++    } else if constexpr (HAS_SAMP) {
++      if (tid == 0u) {
++        int32_t pick = -1;
++        float chosen_prob = 0.0f;
 +        const Q4xDfSamp sp = samp_b.s[ln];
-+        uint32_t ord[kSelWave];
 +        uint32_t cnt = 0;
-+        for (uint32_t c = 0; c < k && c < kSelWave; c++)
-+          if (lid[c] >= 0) ord[cnt++] = c;
++        for (uint32_t c = 0; c < k && c < Q4X_DF_TOPK; c++)
++          if (sh_lid[c] >= 0) sh_ord[cnt++] = c;
 +        if (cnt > 0) {
 +          for (uint32_t a = 1; a < cnt; a++) {
-+            const uint32_t key = ord[a];
-+            const float kv = lsc[key];
-+            const int32_t ki = lid[key];
++            const uint32_t key = sh_ord[a];
++            const float kv = sh_sc[key];
++            const int32_t ki = sh_lid[key];
 +            uint32_t b = a;
-+            while (b > 0 && (lsc[ord[b - 1]] < kv || (lsc[ord[b - 1]] == kv && lid[ord[b - 1]] > ki))) {
-+              ord[b] = ord[b - 1];
++            while (b > 0 && (sh_sc[sh_ord[b - 1]] < kv || (sh_sc[sh_ord[b - 1]] == kv && sh_lid[sh_ord[b - 1]] > ki))) {
++              sh_ord[b] = sh_ord[b - 1];
 +              b--;
 +            }
-+            ord[b] = key;
++            sh_ord[b] = key;
 +          }
-+          const float m = lsc[ord[0]];
++          const float m = sh_sc[sh_ord[0]];
 +          if (isfinite(m)) {
 +            uint32_t kb = sp.min_p > 0.0f ? __float_as_uint(sp.min_p) : 0u;
 +            if (sp.top_k > 0u && sp.top_k < cnt) {
-+              const uint32_t kcut = __float_as_uint(expf((lsc[ord[sp.top_k - 1u]] - m) / sp.temperature));
++              const uint32_t kcut = __float_as_uint(expf((sh_sc[sh_ord[sp.top_k - 1u]] - m) / sp.temperature));
 +              if (kcut > kb) kb = kcut;
 +            }
-+            float p[kSelWave];
-+            uint32_t pbits[kSelWave];
-+            uint32_t kept_ord[kSelWave];
 +            uint32_t n_minp = 0;
 +            for (uint32_t a = 0; a < cnt; a++) {
-+              const float pr = expf((lsc[ord[a]] - m) / sp.temperature);
++              const float pr = expf((sh_sc[sh_ord[a]] - m) / sp.temperature);
 +              const uint32_t vb = __float_as_uint(pr);
 +              if (vb >= kb && vb > 0u) {
-+                p[n_minp] = pr;
-+                pbits[n_minp] = vb;
-+                kept_ord[n_minp] = ord[a];
++                sh_p[n_minp] = pr;
++                sh_pbits[n_minp] = vb;
++                sh_kord[n_minp] = sh_ord[a];
 +                n_minp++;
 +              }
 +            }
 +            for (uint32_t a = 1; a < n_minp; a++) {
-+              const uint32_t ko = kept_ord[a], kv = pbits[a];
-+              const float kp = p[a];
-+              const int32_t ki = lid[ko];
++              const uint32_t ko = sh_kord[a], kv = sh_pbits[a];
++              const float kp = sh_p[a];
++              const int32_t ki = sh_lid[ko];
 +              uint32_t b = a;
-+              while (b > 0 && (pbits[b - 1] < kv || (pbits[b - 1] == kv && lid[kept_ord[b - 1]] > ki))) {
-+                kept_ord[b] = kept_ord[b - 1];
-+                pbits[b] = pbits[b - 1];
-+                p[b] = p[b - 1];
++              while (b > 0 && (sh_pbits[b - 1] < kv || (sh_pbits[b - 1] == kv && sh_lid[sh_kord[b - 1]] > ki))) {
++                sh_kord[b] = sh_kord[b - 1];
++                sh_pbits[b] = sh_pbits[b - 1];
++                sh_p[b] = sh_p[b - 1];
 +                b--;
 +              }
-+              kept_ord[b] = ko;
-+              pbits[b] = kv;
-+              p[b] = kp;
++              sh_kord[b] = ko;
++              sh_pbits[b] = kv;
++              sh_p[b] = kp;
 +            }
-+            for (uint32_t a = 0; a < n_minp; a++) ord[a] = kept_ord[a];
++            for (uint32_t a = 0; a < n_minp; a++) sh_ord[a] = sh_kord[a];
 +            if (samp_b.desc_cdf) {
 +              const double mass_scale = vocab <= (1u << 22) ? (double) (1ull << 40) : (double) (1ull << 32);
-+              uint64_t qm[kSelWave];
 +              uint64_t tot_minp = 0;
 +              for (uint32_t a = 0; a < n_minp; a++) {
-+                qm[a] = (uint64_t) llrint((double) p[a] * mass_scale);
-+                tot_minp += qm[a];
++                sh_qm[a] = (uint64_t) llrint((double) sh_p[a] * mass_scale);
++                tot_minp += sh_qm[a];
 +              }
 +              uint32_t kept = n_minp;
 +              if (sp.top_p > 0.0f && sp.top_p < 1.0f && tot_minp > 0ull) {
@@ -5345,17 +5399,17 @@ index c5081d1f..d468d6f3 100644
 +                uint64_t acc_q = 0;
 +                uint32_t tb = kb;
 +                for (uint32_t a = 0; a < n_minp; a++) {
-+                  acc_q += qm[a];
++                  acc_q += sh_qm[a];
 +                  if (acc_q >= target_p) {
-+                    tb = pbits[a] < kb ? kb : pbits[a];
++                    tb = sh_pbits[a] < kb ? kb : sh_pbits[a];
 +                    break;
 +                  }
 +                }
 +                kept = 0;
-+                while (kept < n_minp && pbits[kept] >= tb) kept++;
++                while (kept < n_minp && sh_pbits[kept] >= tb) kept++;
 +              }
 +              uint64_t tot = 0;
-+              for (uint32_t a = 0; a < kept; a++) tot += qm[a];
++              for (uint32_t a = 0; a < kept; a++) tot += sh_qm[a];
 +              if (tot > 0ull) {
 +                const float u = df_draw_uniform_dev(sp.seed, sp.pos0 + (uint64_t) j);
 +                uint64_t target = (uint64_t) floor((double) u * (double) tot);
@@ -5364,10 +5418,10 @@ index c5081d1f..d468d6f3 100644
 +                int32_t last_id = -1;
 +                uint64_t last_q = 0;
 +                for (uint32_t a = 0; a < kept; a++) {
-+                  if (!qm[a]) continue;
-+                  last_id = lid[ord[a]];
-+                  last_q = qm[a];
-+                  cum += qm[a];
++                  if (!sh_qm[a]) continue;
++                  last_id = sh_lid[sh_ord[a]];
++                  last_q = sh_qm[a];
++                  cum += sh_qm[a];
 +                  if (cum > target) {
 +                    pick = last_id;
 +                    chosen_prob = (float) ((double) last_q / (double) tot);
@@ -5381,37 +5435,37 @@ index c5081d1f..d468d6f3 100644
 +              }
 +            } else {
 +              float total = 0.0f;
-+              for (uint32_t a = 0; a < n_minp; a++) total += p[a];
++              for (uint32_t a = 0; a < n_minp; a++) total += sh_p[a];
 +              uint32_t kept = n_minp;
 +              if (sp.top_p > 0.0f && sp.top_p < 1.0f && total > 0.0f) {
 +                const float cutoff = sp.top_p * total;
 +                float acc = 0.0f;
 +                uint32_t tb = kb;
 +                for (uint32_t a = 0; a < n_minp; a++) {
-+                  acc += p[a];
++                  acc += sh_p[a];
 +                  if (acc >= cutoff) {
-+                    tb = pbits[a] < kb ? kb : pbits[a];
++                    tb = sh_pbits[a] < kb ? kb : sh_pbits[a];
 +                    break;
 +                  }
 +                }
 +                kept = 0;
-+                while (kept < n_minp && pbits[kept] >= tb) kept++;
++                while (kept < n_minp && sh_pbits[kept] >= tb) kept++;
 +              }
 +              for (uint32_t a = 1; a < kept; a++) {
-+                const uint32_t ok_idx = ord[a];
-+                const float op = p[a];
-+                const int32_t oi = lid[ok_idx];
++                const uint32_t ok_idx = sh_ord[a];
++                const float op = sh_p[a];
++                const int32_t oi = sh_lid[ok_idx];
 +                uint32_t b = a;
-+                while (b > 0 && lid[ord[b - 1]] > oi) {
-+                  ord[b] = ord[b - 1];
-+                  p[b] = p[b - 1];
++                while (b > 0 && sh_lid[sh_ord[b - 1]] > oi) {
++                  sh_ord[b] = sh_ord[b - 1];
++                  sh_p[b] = sh_p[b - 1];
 +                  b--;
 +                }
-+                ord[b] = ok_idx;
-+                p[b] = op;
++                sh_ord[b] = ok_idx;
++                sh_p[b] = op;
 +              }
 +              float kept_sum = 0.0f;
-+              for (uint32_t a = 0; a < kept; a++) kept_sum += p[a];
++              for (uint32_t a = 0; a < kept; a++) kept_sum += sh_p[a];
 +              if (isfinite(kept_sum) && kept_sum > 0.0f) {
 +                const float u = df_draw_uniform_dev(sp.seed, sp.pos0 + (uint64_t) j);
 +                float target = u * kept_sum;
@@ -5420,10 +5474,10 @@ index c5081d1f..d468d6f3 100644
 +                int32_t last_id = -1;
 +                float last_p = 0.0f;
 +                for (uint32_t a = 0; a < kept; a++) {
-+                  if (!(p[a] > 0.0f)) continue;
-+                  last_id = lid[ord[a]];
-+                  last_p = p[a];
-+                  cum += p[a];
++                  if (!(sh_p[a] > 0.0f)) continue;
++                  last_id = sh_lid[sh_ord[a]];
++                  last_p = sh_p[a];
++                  cum += sh_p[a];
 +                  if (cum > target) {
 +                    pick = last_id;
 +                    chosen_prob = last_p / kept_sum;
@@ -5438,22 +5492,20 @@ index c5081d1f..d468d6f3 100644
 +            }
 +          }
 +        }
++        lpath[j] = pick;
++        if (lprob) lprob[j] = chosen_prob;
++        sh_pick = pick;
 +      }
-+      pick = __shfl(pick, 0, 32);
 +    }
-+    if (lane == 0) {
-+      lpath[j] = pick;
-+      if (lprob && do_samp) lprob[j] = chosen_prob;
-+    }
-+    prev = pick;
++    __syncthreads();
++    prev = sh_pick;
 +  }
 +}
 +
 +// Compute full [rows][k][k] bigram transition score lattice for single-lane branching tree verification:
 +// blockIdx.y = depth row j (0..rows-1), blockIdx.x = parent candidate index p (0..k-1; j==0 uses p==0 with anchor0).
 +// Exact left-associative (pred[prev] * hp[j]) * succ[cand] matching select_lanes_kernel 0-ULP!
- template <int CB>
--__global__ __launch_bounds__(512) void select_lanes_kernel(
++template <int CB>
 +__global__ __launch_bounds__(kSelWave) void tree_scores_kernel(
 +    const float* __restrict__ val, const int32_t* __restrict__ idx, uint32_t rows, uint32_t k,
 +    const float* __restrict__ hp, uint32_t rank, const uint8_t* __restrict__ pred, const uint8_t* __restrict__ succ,
@@ -5560,7 +5612,7 @@ index c5081d1f..d468d6f3 100644
      const float* __restrict__ val, const int32_t* __restrict__ idx, uint32_t rows, uint32_t k,
      const float* __restrict__ hp, uint32_t rank, const uint8_t* __restrict__ pred, const uint8_t* __restrict__ succ,
      uint32_t vocab, const int32_t* __restrict__ anchors, int32_t anchor0, float post_softcap,
-@@ -904,6 +1431,7 @@ __global__ __launch_bounds__(512) void select_lanes_kernel(
+@@ -904,6 +1455,7 @@ __global__ __launch_bounds__(512) void select_lanes_kernel(
      prev = sh_pick;
    }
  }
@@ -5568,7 +5620,7 @@ index c5081d1f..d468d6f3 100644
  
  template <bool X16, bool SKIP_ANCHOR>
  bool launch_conv_add_rms(uint32_t blocks, bool narrow, const float* x, uint32_t total, uint32_t out_rows,
-@@ -1146,26 +1674,47 @@ extern "C" bool q4x_df_topk(const float* logits, uint32_t rows, uint32_t vocab,
+@@ -1146,26 +1698,47 @@ extern "C" bool q4x_df_topk(const float* logits, uint32_t rows, uint32_t vocab,
                              void* stream) {
    if (!logits || !val || !idx || !rows || !k || k > Q4X_DF_TOPK || vocab < k || vocab > (uint32_t) INT32_MAX)
      return false;
@@ -5623,7 +5675,7 @@ index c5081d1f..d468d6f3 100644
  extern "C" bool q4x_df_select(const float* val, const int32_t* idx, uint32_t rows, uint32_t k, const float* hp,
                                uint32_t rank, const void* pred, const void* succ, uint32_t vocab, int32_t anchor,
                                float post_softcap, int32_t* path, void* stream) {
-@@ -1173,37 +1722,93 @@ extern "C" bool q4x_df_select(const float* val, const int32_t* idx, uint32_t row
+@@ -1173,37 +1746,93 @@ extern "C" bool q4x_df_select(const float* val, const int32_t* idx, uint32_t row
        rank % Q4X_KV_BLOCK || !vocab || anchor < 0 || (uint32_t) anchor >= vocab || !std::isfinite(post_softcap) ||
        !(post_softcap >= 0.0f))
      return false;
@@ -5636,9 +5688,9 @@ index c5081d1f..d468d6f3 100644
 +                                                             post_softcap, path);
 +#else
 +  const SelSampBatch empty{};
-+  select_lanes_kernel<kCbQ8, false><<<1, kSelWave, 0, st(stream)>>>(val, idx, rows, k, hp, rank, (const uint8_t*) pred,
-+                                                                    (const uint8_t*) succ, vocab, nullptr, anchor,
-+                                                                    post_softcap, empty, path, nullptr);
++  select_lanes_kernel<kCbQ8, false><<<1, 512, 0, st(stream)>>>(val, idx, rows, k, hp, rank, (const uint8_t*) pred,
++                                                               (const uint8_t*) succ, vocab, nullptr, anchor,
++                                                               post_softcap, empty, path, nullptr);
 +#endif
    return ok();
  }
@@ -5704,11 +5756,11 @@ index c5081d1f..d468d6f3 100644
 +  auto go = [&](auto cb_tag) {
 +    constexpr int kCb = decltype(cb_tag)::value;
 +    if (any_samp)
-+      select_lanes_kernel<kCb, true><<<lanes, kSelWave, 0, st(stream)>>>(
++      select_lanes_kernel<kCb, true><<<lanes, 512, 0, st(stream)>>>(
 +          val, idx, rows_per_lane, k, hp, rank, (const uint8_t*) pred, (const uint8_t*) succ, vocab, anchors, -1,
 +          post_softcap, sb, path, sel_prob);
 +    else
-+      select_lanes_kernel<kCb, false><<<lanes, kSelWave, 0, st(stream)>>>(
++      select_lanes_kernel<kCb, false><<<lanes, 512, 0, st(stream)>>>(
 +          val, idx, rows_per_lane, k, hp, rank, (const uint8_t*) pred, (const uint8_t*) succ, vocab, anchors, -1,
 +          post_softcap, sb, path, nullptr);
 +  };
@@ -5733,7 +5785,7 @@ index c5081d1f..d468d6f3 100644
  extern "C" bool q4x_df_select_lanes(const float* val, const int32_t* idx, uint32_t lanes, uint32_t rows_per_lane,
                                      uint32_t k, const float* hp, uint32_t rank, const void* pred, const void* succ,
                                      uint32_t vocab, const int32_t* anchors, float post_softcap, int32_t* path,
-@@ -1211,3 +1816,34 @@ extern "C" bool q4x_df_select_lanes(const float* val, const int32_t* idx, uint32
+@@ -1211,3 +1840,34 @@ extern "C" bool q4x_df_select_lanes(const float* val, const int32_t* idx, uint32
    return q4x_df_select_lanes_typed(val, idx, lanes, rows_per_lane, k, hp, rank, QTYPE_Q8_0, pred, succ, vocab, anchors,
                                     post_softcap, path, stream);
  }

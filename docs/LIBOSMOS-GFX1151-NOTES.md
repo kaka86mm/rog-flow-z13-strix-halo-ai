@@ -2,7 +2,7 @@
 
 `patches/libosmos-0.37.1-gfx1151-muse-glimmer.patch` is a clean unified diff against upstream **`libosmos v0.37.1`** (`ec56a64`) targeting **Meta Muse Glimmer 1.5 (30B Dense hybrid SWA-2048 / Global-NoPE + DFlash-2 `B=16` + ViT-G/14 Vision, 1M context)** on **AMD Radeon 8060S (`gfx1151`, RDNA 3.5, 40 CUs)**.
 
-> **Rebased onto `libosmos v0.37.1` (2026-12)**: Preserves 100% of upstream `v0.34.0`–`v0.37.1` improvements — including **`v0.37.1`'s** `RN==2` deferred scales + coalesced `uint4` stores (`12 waves/SIMD`), burst GEN coalescing (`OSMOS_SAMPLE_MAX=576`), `cache_prompt: false` + **per-token SSE burst streaming**, `auto_stream_ngram`, unified `512T select_lanes_kernel` / `1024T conv_add_rms_wide_kernel`, single-pass checkpointing (`osmos_can_mark_back`), and GCC 15 `_FORTIFY_SOURCE=3` fixes, plus **`v0.36.1`'s 27.9× W4A8 KLD accuracy fix** (`FQ4_ACT_GROUP=32` + quantized integer `xsum`, verified `mean_KLD=0.000402` vs `0.0112` on `v0.33.0`, `top1=16/16`), **4096-token Vision OCR** + PNG alpha compositing + Lanczos-3 + EXIF orientation (`v0.36.0`), **4-tier 128K+ prefill** (`v0.35.4`), zero-extra-VRAM W4A8 drafter activation carving, non-fsync pinned async DMA KV slots, and `--adapter` / `kCbQ4K` drafter support — while layering all of our unique `gfx1151` & Muse Glimmer 1.5 optimizations on top (**including 2 new `fq4.hip` upgrades and Muse `S=3..4` `cum_min=0.30` refinement**) with **0 warnings, 0 spills across all 39 `fq4.o` kernels (`SCR=0`), 0 leaked GPU bytes, and 100% 0-ULP determinism**.
+> **Rebased onto `libosmos v0.37.1` (2026-12)**: Preserves 100% of upstream `v0.34.0`–`v0.37.1` improvements — including **`v0.37.1`'s** `RN==2` deferred scales + coalesced `uint4` stores (`12 waves/SIMD`), burst GEN coalescing (`OSMOS_SAMPLE_MAX=576`), `cache_prompt: false` + **per-token SSE burst streaming**, `auto_stream_ngram`, unified `512T select_lanes_kernel` / `1024T conv_add_rms_wide_kernel`, single-pass checkpointing (`osmos_can_mark_back`), and GCC 15 `_FORTIFY_SOURCE=3` fixes, plus **`v0.36.1`'s 27.9× W4A8 KLD accuracy fix** (`FQ4_ACT_GROUP=32` + quantized integer `xsum`, verified `mean_KLD=0.000402` vs `0.0112` on `v0.33.0`, `top1=16/16`), **4096-token Vision OCR** + PNG alpha compositing + Lanczos-3 + EXIF orientation (`v0.36.0`), **4-tier 128K+ prefill** (`v0.35.4`), zero-extra-VRAM W4A8 drafter activation carving, non-fsync pinned async DMA KV slots, and `--adapter` / `kCbQ4K` drafter support — while layering all of our unique `gfx1151` & Muse Glimmer 1.5 optimizations on top (**incl. Wave 2 `512T` coalesced `select_lanes_kernel`, `fa_mg16_tree_kernel` spill elimination, and `65..512 → split_rm2<32>` SwiGLU dispatch**) with **0 warnings, `fq4.o` `37/37 SCR=0`, `q4x_dflash.o` `57/57 SCR=0`, `fa_mg16_tree_kernel` `NW=8` `6/6 SCR=0` / `NW=16` `SCR 288 → 8–32 B`, 0 leaked GPU bytes, and 100% 0-ULP determinism**.
 >
 > **Note on `kv_tokens` & `kv_q8` sizing in `v0.37.1`**: When `kv_tokens` is omitted from `osmos.json`, `v0.37.1` auto-allocates `parallel × max_context` (`4 × 1M = 4M tokens = 16.25 GiB` in `Q4_1` or `27.6 GiB` in `Q8_0`). Setting `"kv_tokens": 1048576` (included in `services/scripts/osmos*.json.example`) keeps the shared 1M-token global KV pool at **`6.91 GiB`** with `"kv_q8": true` (`~27.7 GiB` total Muse footprint, default in `osmos-meta-int4.json.example` for `15.6×` lower Global KV KLD) or **`4.06 GiB`** with `"kv_q8": false` (`~24.9 GiB` total), ideal for dual-residency alongside `Qwen4-35B-A3B`.
 
@@ -65,15 +65,48 @@
 - **Upstream `v0.37.1` (`b615b36`) `RN==2` Occupancy**: `fq4_wmma_blds_kernel<2,4,8>` (`VGPR 144 → 128`, `10 → 12 waves/SIMD`, `SCR=0`) and `fq4_gate_up_swiglu_split<2,4,16>` (`VGPR 134 → 120`, `10 → 12 waves/SIMD`, `SCR=0`).
 - **Muse `S=3..4` `draft_cum` Refinement (`tools/serve/round_plan.c`)**: Passing `m->sv->discrete || m->sv->is_muse` keeps `S=1` (`0.0`) and `S=2` (`0.001`, inside the `M<=32` 12-wave sweet spot) while keeping Muse `S=3..8` at `0.30` (leaving `include/osmos/run/draft.h` and `test_draft.c` untouched). Restores and beats `v0.37.0` `S=4` concurrent throughput (`139.1 → 154.1 tok/s`, **`+10.8%`** vs upstream `0.001` default, **`+6.9%`** vs `v0.37.0`'s `144.2 tok/s`).
 
-#### `fq4.o` ISA Audit (`gfx1151`, `llvm-readelf --notes`, 39/39 kernels `SCR=0`)
+#### `fq4.o` ISA Audit (`gfx1151`, `llvm-readelf --notes`, 37/37 kernels `SCR=0`)
 
 | Kernel | VGPR | SGPR | LDS (B) | SCR | Waves/SIMD |
 |---|---:|---:|---:|---:|---:|
 | `fq4_wmma_blds_m16_kernel<4,4,0,0>` | **103** (was 120) | 34 | 5040 | **0** | **14** (was 12) |
 | `fq4_wmma_blds_m16_kernel<4,4,0,1>` (`TILE_LIST`) | **101** | 31 | 5040 | **0** | **14** |
+| `fq4_gate_up_swiglu_wmma<1,1>` (`M=2..16`) | **113** | 39 | 5120 | **0** | — |
 | `fq4_wmma_blds_kernel<2,4,8>` (`M=17..32`) | **128** (was 144) | 33 | 9776 | **0** | **12** (was 10) |
 | `fq4_gate_up_swiglu_split<2,4,16>` (`M=17..32`) | **120** (was 134) | 38 | 9776 | **0** | **12** (was 10) |
-| `fq4_gate_up_swiglu_split_rm2<32>` (`M>64`, `uint4`) | **192** | 42 | 18992 | **0** | **8** |
+| `fq4_gate_up_swiglu_split_rm2<32>` (`M>32`, `uint4`) | **192** | 42 | 18992 | **0** | **8** |
+
+### 10. Wave 2 `gfx1151` Kernel & Dispatch Optimizations (`kernels/q4x_dflash.hip`, `kernels/attn_core_mg16.h`, `kernels/fq4.hip`)
+
+- **`select_lanes_kernel` 512T Coalesced Burst + LDS Sampling Scratch (`kernels/q4x_dflash.hip`)**: Upgraded HIP `select_lanes_kernel<CB, HAS_SAMP>` from 32T single-warp to 16-warp (`512T`) coalesced `succ[cand]` LDS burst (preserving exact ascending `i=0..rank-1` accumulation and `desc_cdf`/ascending-ID coupled sampling) and moved `HAS_SAMP` scratch arrays (`sh_lid`, `sh_ord`, `sh_p`, `sh_pbits`, `sh_kord`, `sh_qm`) into `__shared__`. Eliminates all 3 spills in `q4x_dflash.o` (**`57/57 SCR=0`**; `HAS_SAMP=true` `VGPR 243 → 67–72, SCR 272 → 0`).
+- **`fa_mg16_tree_kernel` Spill Elimination & `SWA` Specialization (`kernels/attn_core_mg16.h`)**: Added `__shared__ MgTreeSlice s_td`, replaced dynamic `qa[2 * blk]` / `qa[2 * blk + 1]` indexing inside `#pragma unroll 1` with a 4-case `q_pair` switch (eliminating the 256 B `qa[8]` stack spill identified via disassembly), and specialized `if constexpr (SWA)` around `pre_row_off` / `phys_row_lane`. Cuts `attn_core.o` total spills **`97 → 91`**: all 6 `NW=8` tree kernels hit **`SCR=0`** (`VGPR 213–217 → 205–213`), and all 6 `NW=16` tree kernels drop **`SCR 288 → 8–32 B`** (`-89%` to `-97%`, `VGPR=192, LDS=13328 B`).
+- **`fq4_gate_up_swiglu` `65..512` Dispatch → `split_rm2<32>` (`kernels/fq4.hip`)**: Changed `if (n <= 32u || (n > 64u && n <= 512u))` to `if (n <= 32u)` so `n ∈ [65, 512]` routes to `uint4`-coalesced `fq4_gate_up_swiglu_split_rm2<32>`. Verified via `MG_PROFILE=2` on `3 × pf_250` (`ptok=373`): `read steps` **`758.284 → 740.594 ms` (`-2.3%`)**, `ffn` **`550.612 → 532.383 ms` (`-3.3%`)**, **`test_fq4_gpu` 0-ULP PASS**, `fq4.o` **`37/37 SCR=0`**.
+- **Tested & Reverted (`fq4_gate_up_swiglu_split_m16<4>`)**: Prototype 1-pass `ob×4` CTA kernel for `n≤16` (`VGPR=107, LDS=6144 B, SCR=0`, 0-ULP exact) was **reverted** after `MG_PROFILE=1/2` showed zero `ffn` improvement (`64.484 → 64.499 ms`, pure DRAM bandwidth ceiling) and `+0.4%–0.6%` launch overhead from extra `sum8_xsum_kernel` calls (`decode steps 72.858 → 73.138 ms` on `zh`, `76.230 → 76.725 ms` on `s4`).
+
+#### Wave 2 `q4x_dflash.o` & `fa_mg16_tree_kernel` ISA Audit (`gfx1151`, `llvm-readelf --notes`)
+
+| Object / Kernel | VGPR | SGPR | LDS (B) | SCR | Notes |
+|---|---:|---:|---:|---:|---|
+| `q4x_dflash.o`: `select_lanes_kernel<0/1/2, false>` | `42 / 36 / 45` | `43 / 45 / 43` | `5764 / 9348 / 3460` | **0** | 16-warp `512T` coalesced |
+| `q4x_dflash.o`: `select_lanes_kernel<0/1/2, true>` | **`71 / 72 / 67`** (was 243) | `66 / 67 / 66` | `6216 / 9800 / 3912` | **0** (was 272) | **`57/57` kernels `SCR=0`** |
+| `attn_core.o`: `fa_mg16_tree_kernel<8u, Fmt=0/1/2, SWA=1>` | **`205 / 211 / 209`** | 98 | 13328 | **0** (was 288) | `q_pair` + `s_td` + `SWA` |
+| `attn_core.o`: `fa_mg16_tree_kernel<8u, Fmt=0/1/2, SWA=0>` | **`205 / 213 / 208`** | 102 | 13328 | **0** (was 288) | `6/6` `NW=8` `SCR=0` |
+| `attn_core.o`: `fa_mg16_tree_kernel<16u, Fmt=0/1/2, SWA=1>` | 192 | 98 | 13328 | **`32 / 8 / 8`** (was 288) | **`-89%` to `-97%`** |
+| `attn_core.o`: `fa_mg16_tree_kernel<16u, Fmt=0/1/2, SWA=0>` | 192 | 102 | 13328 | **`32 / 20 / 20`** (was 288) | `attn_core.o` spills `97 → 91` |
+
+#### Wave 2 `MG_PROFILE=1/2` Stage Ablation & STAPM-Stabilized Fixed-Prompt A/B (`cache_prompt: false`, `kv_q8: true`, `ai-75w-uv25`)
+
+| Workload / Stage | `v371-prev` | **`v371-final` (Wave 2)** | Delta |
+|---|---:|---:|---|
+| **`pf_250` (`ptok=373`, `MG_PROFILE=2` `read steps`)** | `758.284 ms` (`ffn 550.612 ms`) | **`740.594 ms`** (`ffn 532.383 ms`) | **`-2.3%` (`ffn -3.3%`)** |
+| **`pf_250` (`ptok=373`, HTTP n=3, STAPM-stab)** | `542.7 tok/s` (`0.687 s`) | **`552.8 tok/s`** (`0.675 s`) | **`+1.9%`** (rev-order `+9.0%`) |
+| **`pf_2k` (`ptok=2573`, sym mean of fwd+rev)** | `555.5 tok/s` (`569.3 / 541.6`) | **`560.8 tok/s`** (`555.6 / 565.9`) | **`+1.0%`** (chassis-soak canceled) |
+| **`pf_13k` (`ptok=16103`, sym mean of fwd+rev)** | `552.3 tok/s` (`552.2 / 552.4`) | **`550.0 tok/s`** (`542.7 / 557.2`) | `-0.4%` (tie; cold `556.5 vs 556.9`) |
+| **`code_edit` decode (256 tok, identical prompt)** | `92.9 tok/s` (`2.756 s`) | **`92.9 tok/s`** (`2.757 s`) | `0.0%` |
+| **`json_reason` decode (256 tok, identical prompt)** | `50.8 tok/s` (`5.043 s`) | **`50.8 tok/s`** (`5.038 s`) | `0.0%` |
+| **`zh_prose` decode (256 tok, identical prompt)** | `58.4 tok/s` (`4.384 s`) | **`58.3 tok/s`** (`4.388 s`) | `-0.1%` |
+| **`s4` `dflash draft` (`MG_PROFILE=2`)** | `18.642 ms` | **`18.451 ms`** | **`-1.0%`** |
+| **`s4_3run_avg` (STAPM-stab, `4×192 tok`)** | `120.5 tok/s` (`[122.9, 122.5, 116.3]`) | **`123.3 tok/s`** (`[114.9, 127.5, 127.4]`) | **`+2.3%`** (`fixed`: `123.1 → 125.8`, `+2.2%`) |
 
 #### Equal-Thermal HTTP A/B: `osmos-0.37.1+opt` vs `osmos-0.37.0` (ROG Flow Z13, `ai-75w-uv25`, `kv_q8: true`, `edge 50.0°C / Tctl 52.8°C`)
 

@@ -11,6 +11,7 @@ set -euo pipefail
 
 LOG_TAG="llm-sleep-guard"
 STATE_DIR="/run/llm-sleep-guard"
+# shellcheck source=/dev/null
 [ -f /etc/default/llm-sleep-guard ] && source /etc/default/llm-sleep-guard
 USER_NAME="${LLM_USER:-$(id -nu 1000 2>/dev/null || echo root)}"
 DOCKER_CT="${DOCKER_CT:-gufo-flashnext}"

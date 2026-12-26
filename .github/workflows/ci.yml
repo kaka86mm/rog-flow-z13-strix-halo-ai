@@ -23,18 +23,18 @@ jobs:
       - name: Install headless Qt & Python test dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libegl1 libgl1 libxkbcommon0 libfontconfig1 libdbus-1-3
+          sudo apt-get install -y --no-install-recommends libegl1 libgl1 libxkbcommon0 libfontconfig1 libdbus-1-3 shellcheck
           python3 -m pip install --upgrade pip
           python3 -m pip install -r router/requirements.txt -r dashboard/requirements.txt
 
-      - name: Bash syntax check
+      - name: Bash syntax & ShellCheck
         run: |
-          while IFS= read -r -d '' f; do
-            bash -n "$f"
-          done < <(git ls-files -z '*.sh')
-          for f in system/bin/pwrcfg system/sbin/gz302-reset system/sbin/llm-sleep-guard; do
+          mapfile -d '' sh_files < <(git ls-files -z '*.sh')
+          sh_files+=(system/bin/pwrcfg system/sbin/gz302-reset system/sbin/llm-sleep-guard)
+          for f in "${sh_files[@]}"; do
             bash -n "$f"
           done
+          shellcheck "${sh_files[@]}"
 
       - name: Python syntax & JSON validation
         run: |

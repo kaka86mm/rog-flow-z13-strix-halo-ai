@@ -108,7 +108,8 @@ install_system() {
   echo "==> Installing ROG Flow Z13 system optimizations (sudo)..."
 
   if [[ -f /etc/modprobe.d/amdgpu.conf ]] && ! cmp -s "$REPO_ROOT/system/etc/modprobe.d/amdgpu.conf" /etc/modprobe.d/amdgpu.conf; then
-    local bak="/etc/modprobe.d/amdgpu.conf.bak.$(date +%Y%m%d%H%M%S)"
+    local bak
+    bak="/etc/modprobe.d/amdgpu.conf.bak.$(date +%Y%m%d%H%M%S)"
     echo "    Backing up existing /etc/modprobe.d/amdgpu.conf -> $bak"
     run_cmd sudo cp -a /etc/modprobe.d/amdgpu.conf "$bak"
   fi

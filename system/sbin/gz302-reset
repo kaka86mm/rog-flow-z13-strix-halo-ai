@@ -20,6 +20,7 @@ set -euo pipefail
 LOG_TAG="gz302-reset"
 SDHCI_PCI_DRIVER="/sys/bus/pci/drivers/sdhci-pci"
 STATE_DIR="/run/gz302-suspend"
+# shellcheck source=/dev/null
 [ -f /etc/default/gz302-reset ] && source /etc/default/gz302-reset
 declare -p USB4_BRIDGES >/dev/null 2>&1 || USB4_BRIDGES=(0000:00:01.1 0000:00:01.2)
 XHCI_SKIP_PATTERN="${XHCI_SKIP_PATTERN:-c4:00.4}"
@@ -162,8 +163,8 @@ case "${1:-}" in
                 [[ -e "$pci_link" ]] || continue
                 pci_dev=$(basename "$pci_link")
                 # Restrict to Genesys Logic GL9755 microSD controller (avoid touching eMMC/other SDHCI)
-                pci_vid=$(<"/sys/bus/pci/devices/$pci_dev/vendor" 2>/dev/null || true)
-                pci_did=$(<"/sys/bus/pci/devices/$pci_dev/device" 2>/dev/null || true)
+                pci_vid=$(cat "/sys/bus/pci/devices/$pci_dev/vendor" 2>/dev/null || true)
+                pci_did=$(cat "/sys/bus/pci/devices/$pci_dev/device" 2>/dev/null || true)
                 if [[ "$pci_vid" != "0x17a0" || "$pci_did" != "0x9755" ]]; then
                     continue
                 fi

@@ -2,7 +2,7 @@
 
 `patches/libosmos-0.37.1-gfx1151-muse-glimmer.patch` is a clean unified diff against upstream **`libosmos v0.37.1`** (`ec56a64`) targeting **Meta Muse Glimmer 1.5 (30B Dense hybrid SWA-2048 / Global-NoPE + DFlash-2 `B=16` + ViT-G/14 Vision, 1M context)** on **AMD Radeon 8060S (`gfx1151`, RDNA 3.5, 40 CUs)**.
 
-> **Rebased onto `libosmos v0.37.1` (2026-12)**: Preserves 100% of upstream `v0.34.0`–`v0.37.1` improvements — including **`v0.37.1`'s** `RN==2` deferred scales + coalesced `uint4` stores (`12 waves/SIMD`), burst GEN coalescing (`OSMOS_SAMPLE_MAX=576`), `cache_prompt: false` + **per-token SSE burst streaming**, `auto_stream_ngram`, unified `512T select_lanes_kernel` / `1024T conv_add_rms_wide_kernel`, single-pass checkpointing (`osmos_can_mark_back`), and GCC 15 `_FORTIFY_SOURCE=3` fixes, plus **`v0.36.1`'s 27.9× W4A8 KLD accuracy fix** (`FQ4_ACT_GROUP=32` + quantized integer `xsum`, verified `mean_KLD=0.000402` vs `0.0112` on `v0.33.0`, `top1=16/16`), **4096-token Vision OCR** + PNG alpha compositing + Lanczos-3 + EXIF orientation (`v0.36.0`), **4-tier 128K+ prefill** (`v0.35.4`), zero-extra-VRAM W4A8 drafter activation carving, non-fsync pinned async DMA KV slots, and `--adapter` / `kCbQ4K` drafter support — while layering all of our unique `gfx1151` & Muse Glimmer 1.5 optimizations on top (**incl. Wave 2 `512T` coalesced `select_lanes_kernel`, `fa_mg16_tree_kernel` spill elimination, and `65..512 → split_rm2<32>` SwiGLU dispatch**) with **0 warnings, `fq4.o` `37/37 SCR=0`, `q4x_dflash.o` `57/57 SCR=0`, `fa_mg16_tree_kernel` `NW=8` `6/6 SCR=0` / `NW=16` `SCR 288 → 8–32 B`, 0 leaked GPU bytes, and 100% 0-ULP determinism**.
+> **Rebased onto `libosmos v0.37.1` (2026-12)**: Preserves 100% of upstream `v0.34.0`–`v0.37.1` improvements — including **`v0.37.1`'s** `RN==2` deferred scales + coalesced `uint4` stores (`12 waves/SIMD`), burst GEN coalescing (`OSMOS_SAMPLE_MAX=576`), `cache_prompt: false` + **per-token SSE burst streaming**, `auto_stream_ngram`, unified `512T select_lanes_kernel` / `1024T conv_add_rms_wide_kernel`, single-pass checkpointing (`osmos_can_mark_back`), and GCC 15 `_FORTIFY_SOURCE=3` fixes, plus **`v0.36.1`'s 27.9× W4A8 KLD accuracy fix** (`FQ4_ACT_GROUP=32` + quantized integer `xsum`, verified `mean_KLD=0.000402` vs `0.0112` on `v0.33.0`, `top1=16/16`), **4096-token Vision OCR** + PNG alpha compositing + Lanczos-3 + EXIF orientation (`v0.36.0`), **4-tier 128K+ prefill** (`v0.35.4`), zero-extra-VRAM W4A8 drafter activation carving, non-fsync pinned async DMA KV slots, and `--adapter` / `kCbQ4K` drafter support — while layering all of our unique `gfx1151` & Muse Glimmer 1.5 optimizations on top (**incl. Wave 2 `512T` coalesced `select_lanes_kernel`, `fa_mg16_tree_kernel` spill elimination, and `65..512 → split_rm2<32>` SwiGLU dispatch; Wave 3 Contextual Band Draft Shortlist `-75.6%` draft `lm_head` tiles and `512T` coalesced `tree_scores_kernel`**) with **0 warnings, `fq4.o` `40/40 SCR=0`, `q4x_dflash.o` `57/57 SCR=0`, `fa_mg16_tree_kernel` `NW=8` `6/6 SCR=0` / `NW=16` `SCR 288 → 8–32 B`, 0 leaked GPU bytes, and 100% 0-ULP determinism**.
 >
 > **Note on `kv_tokens` & `kv_q8` sizing in `v0.37.1`**: When `kv_tokens` is omitted from `osmos.json`, `v0.37.1` auto-allocates `parallel × max_context` (`4 × 1M = 4M tokens = 16.25 GiB` in `Q4_1` or `27.6 GiB` in `Q8_0`). Setting `"kv_tokens": 1048576` (included in `services/scripts/osmos*.json.example`) keeps the shared 1M-token global KV pool at **`6.91 GiB`** with `"kv_q8": true` (`~27.7 GiB` total Muse footprint, default in `osmos-meta-int4.json.example` for `15.6×` lower Global KV KLD) or **`4.06 GiB`** with `"kv_q8": false` (`~24.9 GiB` total), ideal for dual-residency alongside `Qwen4-35B-A3B`.
 
@@ -108,6 +108,37 @@
 | **`s4` `dflash draft` (`MG_PROFILE=2`)** | `18.642 ms` | **`18.451 ms`** | **`-1.0%`** |
 | **`s4_3run_avg` (STAPM-stab, `4×192 tok`)** | `120.5 tok/s` (`[122.9, 122.5, 116.3]`) | **`123.3 tok/s`** (`[114.9, 127.5, 127.4]`) | **`+2.3%`** (`fixed`: `123.1 → 125.8`, `+2.2%`) |
 
+### 11. Wave 3 (Combo A): Contextual Band Draft Shortlist & `512T` Coalesced `tree_scores_kernel` (`kernels/fq4.hip`, `kernels/q4x_dflash.hip`, `src/mg/*.c`)
+
+- **Contextual Band Draft Shortlist (`include/osmos/gpu/fq4.h`, `kernels/fq4.hip`, `src/mg/{mg_impl.h,hip_mg_draft_make.c,hip_mg_seq.c,hip_mg_step.c,hip_mg_draft.c,hip_mg_make.c}`)**: Shrinks Muse DFlash-2's drafter `lm_head` shortlist from static `163,840` + `2,112` special rows (`10,374/12,628` tiles, `587 MB` FQ4) down to **`32,768` base + `2,112` special + GPU-selected band-argmax & `hot_delta` tiles** computed directly from the target's `f->logits` inside `step_impl` (zero extra host syncs, `~76 KB` device/mapped buffers, clean fallback when `!s->has_ctx`; target always scores the full `202,048` vocab for 100% 0-ULP losslessness).
+  - `logits_tile_max_kernel` scans full `[0, total_tiles)` for the global peak (`gmax_ord_buf`) while recording `tile_max_buf` for `[tile_lo, tile_hi)`, preventing base-vocab peaks in `[0, 32K)` from causing false full-vocab fallback.
+  - Tuned default for Muse `final_logit_softcapping = 20.0`: **`OSMOS_DF_BAND_TILES=32`, `OSMOS_DF_BAND_DELTA=8.0`, `OSMOS_DF_SHORTLIST_BASE=32768`** (beat `BAND_TILES=16` on all 4 workloads in tuning sweep: `94.9 / 51.2 / 59.9 / 129.3` vs `94.6 / 51.2 / 59.9 / 128.2`). Active tiles drop **`10,374 → 2,532/12,628` (`40.5K` rows, `144 MB`, `-75.6%`)** on S=1 and **`3,159/12,628` (`50.5K` rows, `179 MB`)** on S=4, cutting `MG_PROFILE=1` `dflash draft` avg latency by **`1.84–2.23 ms`** (`code_edit` `12.38 → 10.49 ms`, `json_reason` `11.43 → 9.59 ms`, `zh_prose` `11.86 → 9.63 ms`, `s4` `17.78 → 15.86 ms`).
+  - Added `avg_tiles` reporting to `MG_PROFILE` and unit test `test_fq4_logits_band_tiles()` (Case A/B base-vocab peak, `n_rows=1/15`, NaN/Inf, bounds guards).
+- **`512T` 16-Warp Coalesced `tree_scores_kernel<CB>` (`kernels/q4x_dflash.hip`)**: Upgraded single-stream branching-tree scorer from `32T` uncoalesced scalar loads to `512T` 16-warp coalesced LDS burst matching `select_lanes_kernel` (`SCR=0`, ABBA `draft` tied `12.46 vs 12.53 ms`). Verified in `test_q4x_dflash_ops_gpu` `tree_scores_parity()`: 0-ULP bit-exact at `cap=0`, 0-ULP vs `ops_softcap` at `cap=30` (host rel err `1.25e-07`), and exact greedy-path parity vs `q4x_df_select_lanes_typed` across `Q8_0`/`BF16`/`Q4_K`.
+- **Tested & Reverted (`fq4_gate_up_swiglu_wmma_m16`)**: Prototype 1-pass `ob=78` CTA kernel for `n≤16` (`VGPR=179, SGPR=33, LDS=5476, SCR=0`, 0-ULP exact) was **reverted** after ABBA thermal-equalized testing on `code_edit` showed **`+0.36%` slower `decode steps`** (`72.39 / 72.28 ms` vs `72.07 / 72.09 ms`) and **`+0.37%` slower `MG_PROFILE=2 ffn`** (`72.283 ms` vs `72.013 ms`). Both call sites restored to `fq4_gate_up_swiglu_wmma<1, 1>`.
+
+#### Wave 3 ISA Audit (`gfx1151`, `clang-offload-bundler` + `llvm-readobj --notes`)
+
+| Object / Kernel | VGPR | SGPR | LDS (B) | SCR | Notes |
+|---|---:|---:|---:|---:|---|
+| `fq4.o`: `clear_band_bufs_kernel` | 5 | 10 | 0 | **0** | **`40/40` kernels `SCR=0`** |
+| `fq4.o`: `logits_tile_max_kernel` | 14 | 14 | 64 | **0** | Full-vocab `gmax_ord_buf` scan |
+| `fq4.o`: `logits_band_mark_kernel` | 11 | 14 | 0 | **0** | Per-band argmax + `hot_delta` |
+| `q4x_dflash.o`: `tree_scores_kernel<0/1/2>` | `29 / 29 / 36` | `28 / 29 / 27` | `5632 / 9216 / 3328` | **0** | **`57/57` kernels `SCR=0`** |
+
+#### Wave 3 STAPM-Stabilized Equal-Thermal A/B: `w3_final` vs `w2_base` (`cache_prompt: false`, `kv_q8: true`, `ai-75w-uv25`)
+
+| Workload | `w2_base` | **`w3_final` (`b32_d8_32k`)** | Delta |
+|---|---:|---:|---|
+| **`code_edit` decode (256 tok)** | `92.8 tok/s` (`2.757 s`) | **`95.0 tok/s`** (`2.696 s`) | **`+2.29%`** |
+| **`json_reason` decode (256 tok)** | `50.6 tok/s` (`5.059 s`) | **`51.4 tok/s`** (`4.983 s`) | **`+1.52%`** |
+| **`zh_prose` decode (256 tok)** | `58.4 tok/s` (`4.380 s`) | **`59.9 tok/s`** (`4.277 s`) | **`+2.41%`** |
+| **`s4_3run_avg` (`4×192 tok`)** | `118.0 tok/s` (`[115.4, 123.1, 115.4]`) | **`120.5 tok/s`** (`[122.3, 121.9, 117.4]`) | **`+2.14%`** |
+| **`pf_250` (`ptok=373`, reverse-order)** | `550.5 tok/s` (`0.678 s`) | **`550.6 tok/s`** (`0.678 s`) | **`+0.02%`** |
+| **`pf_450` (`ptok=593`, reverse-order)** | `522.0 tok/s` (`1.136 s`) | **`520.1 tok/s`** (`1.140 s`) | `-0.37%` |
+| **`pf_2k` (`ptok=2573`, reverse-order)** | `553.3 tok/s` (`4.651 s`) | **`552.5 tok/s`** (`4.657 s`) | `-0.14%` |
+| **`pf_13k` (`ptok=16103`, reverse-order)** | `541.4 tok/s` (`29.744 s`) | **`540.3 tok/s`** (`29.803 s`) | `-0.20%` |
+
 #### Equal-Thermal HTTP A/B: `osmos-0.37.1+opt` vs `osmos-0.37.0` (ROG Flow Z13, `ai-75w-uv25`, `kv_q8: true`, `edge 50.0°C / Tctl 52.8°C`)
 
 | Workload | `osmos-0.37.0` | **`osmos-0.37.1 + opt`** | Delta |
@@ -176,7 +207,7 @@
 - `OSMOS_TREE_NODES` (default `31`, `0` disables, `15` forces 15-node) / `OSMOS_TREE_EMA_GATE` (default `4.5`, live verified acceptance EMA threshold to unlock 31-node `M=32` tier; `0` always eligible) / `OSMOS_TREE_BIG_RATIO` (default `1.165`, calibrated `T=1.0` expected-token cutoff ratio for 31 vs 15 nodes) / `OSMOS_TREE_SAMPLED` (default `1`) / `OSMOS_TREE_TEMP` (default `1.35`) / `OSMOS_TREE_BETA` (default `-0.10`): Controls single-lane DFlash-2 adaptive branching tree speculative verification.
 - `OSMOS_NO_HYBRID_TREE=1`: Disables Hybrid Prompt Lookup × DFlash-2 Tree overlay for short (6..15-token) historical matches.
 - `OSMOS_NO_DRAFT_BACKOFF=1`: Disables per-lane adaptive DFlash-2 backoff on sustained zero-hit high-entropy stretches.
-- `OSMOS_DF_SHORTLIST=0` / `OSMOS_DF_SHORTLIST_BASE` (default `163840`): Disables or tunes the dynamic session-aware FQ4 tile shortlist for the drafter LM-head (target always uses full 202K vocab).
+- `OSMOS_DF_SHORTLIST=0` / `OSMOS_DF_BAND_TILES` (default `32`, `0` disables contextual bands) / `OSMOS_DF_BAND_DELTA` (default `8.0`, logits below global peak) / `OSMOS_DF_SHORTLIST_BASE` (default `32768` when bands enabled, `163840` when `BAND_TILES=0`): Disables or tunes the dynamic session-aware + contextual band FQ4 tile shortlist for the drafter LM-head (target always uses full 202K vocab).
 - `OSMOS_NO_TOK_CACHE=1`: Disables the stat+hash validated binary tokenizer cache under `~/.cache/osmos/tok_*.bin`.
 - `OSMOS_NO_SAMPLED_DRAFT=1`: Disables shared-uniform coupled sampled DFlash-2 drafting (reverts to greedy drafting for A/B comparison).
 - `OSMOS_NO_PROMPT_LOOKUP=1` / `--no-prompt-lookup`: Disables Prompt Lookup speculation before DFlash-2 (env var or `osmos-serve` CLI flag).

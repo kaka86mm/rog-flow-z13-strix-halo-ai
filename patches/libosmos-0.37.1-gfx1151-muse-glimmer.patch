@@ -127,7 +127,7 @@ index d9eb151a..3ceb1cc7 100644
  /* Device-control-table Muse-Glimmer GQA-16 dispatch for CUDA Graph capture/replay (0-ULP identical to run_many). */
  typedef struct AttnMg16Ctrl
 diff --git a/include/osmos/gpu/fq4.h b/include/osmos/gpu/fq4.h
-index 8b4fd386..3b01f83e 100644
+index 8b4fd386..f597c1c5 100644
 --- a/include/osmos/gpu/fq4.h
 +++ b/include/osmos/gpu/fq4.h
 @@ -65,6 +65,15 @@ bool fq4_check_q4k(const void *q4k, uint32_t rows, uint32_t cols, int32_t *unifo
@@ -146,7 +146,7 @@ index 8b4fd386..3b01f83e 100644
  /* Quantize F32 x [n, cols] (stride xs) into Fq4Act (per-256-group symmetric int8 + exact F32 group sum). */
  bool fq4_quant_x(const float *x, uint32_t xs, uint32_t n, uint32_t cols, const Fq4Act *act, void *stream);
  
-@@ -87,6 +96,19 @@ bool fq4_swiglu_quant(const float *gate, const float *up, uint32_t n, uint32_t c
+@@ -87,6 +96,27 @@ bool fq4_swiglu_quant(const float *gate, const float *up, uint32_t n, uint32_t c
  bool fq4_mat(const void *w, uint32_t rows, uint32_t cols, const Fq4Act *act, uint32_t n, float *y, uint32_t ys,
               void *stream);
  
@@ -154,6 +154,14 @@ index 8b4fd386..3b01f83e 100644
 +   tile_ids[0..n_tiles-1] and stores tightly into y[t, i*16 .. i*16+15]. 0-ULP identical to fq4_mat on those tiles. */
 +bool fq4_mat_tiles(const void *w, uint32_t total_rows, const uint32_t *tile_ids, uint32_t n_tiles, uint32_t cols,
 +                   const Fq4Act *act, uint32_t n, float *y, uint32_t ys, void *stream);
++
++/* Contextual draft band selector over target logits [row0 .. row0+n_rows-1]: within [tile_lo, tile_hi), marks the
++   argmax tile of each band_tiles-wide band plus every tile within hot_delta of the global max (finite values only).
++   Writes bitset out_bits[0..out_words-1] (caller-owned device tile_max_buf[vocab/16] and gmax_ord_buf[1]). */
++bool fq4_logits_band_tiles(const float *logits, uint32_t vocab, uint32_t row0, uint32_t n_rows,
++                           uint32_t tile_lo, uint32_t tile_hi, uint32_t band_tiles, float hot_delta,
++                           float *tile_max_buf, uint32_t *gmax_ord_buf, uint64_t *out_bits, uint32_t out_words,
++                           void *stream);
 +
 +/* Fused DFlash-2 causal 2-tap depthwise conv -> Fq4Act (quantized gs=32 + exact quantized xsum). */
 +bool fq4_df_conv_quant(const float *x, uint32_t lanes, uint32_t block, uint32_t dim, uint32_t group, const float *base,
@@ -166,7 +174,7 @@ index 8b4fd386..3b01f83e 100644
  /* Multi-output W4A8 sharing one act read (e.g. Q+K+V+Gate or Gate+Up). Exact bits of calling fq4_mat per slice. */
  bool fq4_mat_multi(const Fq4Out *outs, uint32_t n_out, uint32_t cols, const Fq4Act *act, uint32_t n, void *stream);
  
-@@ -105,6 +127,8 @@ typedef struct MgKvRun
+@@ -105,6 +135,8 @@ typedef struct MgKvRun
    const int32_t *pages;   /* NULL for SWA ring; global physical page table for paged global KV */
    uint32_t n_tok;
    int32_t pos0;
@@ -175,7 +183,7 @@ index 8b4fd386..3b01f83e 100644
  } MgKvRun;
  
  bool mg_qk_rope_kv_runs(const MgKvRun *runs, uint32_t n_runs, uint32_t heads, uint32_t kv_heads, uint32_t head_dim,
-@@ -134,6 +158,28 @@ bool mg_qk_rope_kv_ctrl(const MgKvCtrl *ctrl, uint32_t heads, uint32_t kv_heads,
+@@ -134,6 +166,28 @@ bool mg_qk_rope_kv_ctrl(const MgKvCtrl *ctrl, uint32_t heads, uint32_t kv_heads,
  /* Output scale + tanh softcap in one launch: x[i] = cap > 0 ? cap * tanhf((x[i] * scale) / cap) : x[i] * scale */
  bool mg_scale_softcap(float *x, uint64_t n, float scale, float cap, void *stream);
  
@@ -3006,7 +3014,7 @@ index 0cc27d86..e60ae0e4 100644
                                         uint32_t hrow, uint32_t hf, uint32_t chunk_base, uint32_t nc, uint32_t chunk,
                                         const SoftmaxState& st, const f8 o[kCols]) {
 diff --git a/kernels/fq4.hip b/kernels/fq4.hip
-index c4b05e05..edaa7225 100644
+index c4b05e05..fd4f7e8a 100644
 --- a/kernels/fq4.hip
 +++ b/kernels/fq4.hip
 @@ -109,6 +109,87 @@ __global__ __launch_bounds__(256) void repack_q4k_kernel(const uint8_t* __restri
@@ -3689,7 +3697,88 @@ index c4b05e05..edaa7225 100644
  
  // --- Fused gate + up + SwiGLU directly into Fq4Act (0-ULP with fq4_mat(wg) + fq4_mat(wu) + fq4_swiglu_quant) ---
  
-@@ -1141,6 +1532,9 @@ __global__ __launch_bounds__(256) void fq4_gate_up_swiglu_wmma(
+@@ -1137,10 +1528,90 @@ __global__ __launch_bounds__(256) void fq4_gate_up_swiglu_wmma(
+   }
+ }
+ 
++#if !defined(__CUDACC__)
++// --- Contextual draft band tile selector (0 extra host syncs, target always scores full vocab) ---
++
++__device__ inline uint32_t float_to_ord(float f) {
++  if (f == 0.0f) f = 0.0f;
++  const uint32_t b = __float_as_uint(f);
++  return (b & 0x80000000u) ? ~b : (b | 0x80000000u);
++}
++
++__device__ inline float ord_to_float(uint32_t u) {
++  const uint32_t b = (u & 0x80000000u) ? (u & 0x7FFFFFFFu) : ~u;
++  return __uint_as_float(b);
++}
++
++__global__ __launch_bounds__(256) void clear_band_bufs_kernel(uint32_t* __restrict__ gmax_ord,
++                                                              uint64_t* __restrict__ out_bits, uint32_t out_words) {
++  if (blockIdx.x == 0u && threadIdx.x == 0u) *gmax_ord = 0u;
++  for (uint32_t i = threadIdx.x; i < out_words; i += 256u) out_bits[i] = 0ull;
++}
++
++__global__ __launch_bounds__(256) void logits_tile_max_kernel(const float* __restrict__ logits, uint32_t vocab,
++                                                              uint32_t row0, uint32_t n_rows, uint32_t tile_lo,
++                                                              uint32_t tile_hi, float* __restrict__ tile_max_buf,
++                                                              uint32_t* __restrict__ gmax_ord_buf) {
++  __shared__ float sh_m[16];
++  const uint32_t tid = threadIdx.x;
++  const uint32_t t_loc = tid >> 4, lane16 = tid & 15u;
++  const uint32_t tile = blockIdx.x * 16u + t_loc;
++  const uint32_t total_tiles = vocab / kTile;
++  const bool valid = tile < total_tiles;
++  float v = -INFINITY;
++  if (valid) {
++    const uint32_t tok = tile * kTile + lane16;
++    for (uint32_t r = 0; r < n_rows; r++) {
++      const float x = logits[(uint64_t) (row0 + r) * vocab + tok];
++      if (!isnan(x)) v = fmaxf(v, x);
++    }
++  }
++#pragma unroll
++  for (int o = 8; o > 0; o >>= 1) v = fmaxf(v, __shfl_xor(v, o, 32));
++  if (lane16 == 0u) {
++    if (tile >= tile_lo && tile < tile_hi) tile_max_buf[tile] = v;
++    sh_m[t_loc] = (valid && isfinite(v)) ? v : -INFINITY;
++  }
++  __syncthreads();
++  if (tid == 0u) {
++    float cmax = -INFINITY;
++#pragma unroll
++    for (int i = 0; i < 16; i++) cmax = fmaxf(cmax, sh_m[i]);
++    if (isfinite(cmax)) atomicMax(gmax_ord_buf, float_to_ord(cmax));
++  }
++}
++
++__global__ __launch_bounds__(256) void logits_band_mark_kernel(const float* __restrict__ tile_max_buf,
++                                                               const uint32_t* __restrict__ gmax_ord_buf,
++                                                               uint32_t tile_lo, uint32_t tile_hi, uint32_t band_tiles,
++                                                               float hot_delta, uint64_t* __restrict__ out_bits) {
++  const uint32_t b = blockIdx.x * 256u + threadIdx.x;
++  const uint32_t t0 = tile_lo + b * band_tiles;
++  if (t0 >= tile_hi) return;
++  const uint32_t t1 = (t0 + band_tiles < tile_hi) ? (t0 + band_tiles) : tile_hi;
++  const uint32_t gord = *gmax_ord_buf;
++  const float gmax = gord != 0u ? ord_to_float(gord) : -INFINITY;
++  const float thresh = (hot_delta > 0.0f && isfinite(gmax)) ? (gmax - hot_delta) : INFINITY;
++  uint32_t best_t = UINT32_MAX;
++  float best_v = -INFINITY;
++  for (uint32_t t = t0; t < t1; t++) {
++    const float v = tile_max_buf[t];
++    if (isfinite(v)) {
++      if (best_t == UINT32_MAX || v > best_v) best_v = v, best_t = t;
++      if (v >= thresh) atomicOr((unsigned long long*) (out_bits + (t >> 6)), 1ull << (t & 63u));
++    }
++  }
++  if (best_t != UINT32_MAX) atomicOr((unsigned long long*) (out_bits + (best_t >> 6)), 1ull << (best_t & 63u));
++}
++#endif
++
+ // 1-pass Split-Wave Gate+Up+SwiGLU (waves 0..3 gate, waves 4..7 up, 64 output rows/CTA, double-buffered FIFO sB,
  // <= 19 KB union LDS, 0 spills, coalesced uint4 epilogue, 0-ULP bit-exact): writes per-32-row wsum to oaxsum_part,
  // reduced in exact order 0..7 by sum8_xsum_kernel into oaxsum.
  template <int RN, int GSTEP, int SWIZ>
@@ -3699,7 +3788,7 @@ index c4b05e05..edaa7225 100644
  __global__ __launch_bounds__(256) void fq4_gate_up_swiglu_split(
      const uint8_t* __restrict__ wg, const uint8_t* __restrict__ wu, uint32_t in_nb, uint32_t out_nb, uint32_t n_tok,
      const int8_t* __restrict__ iaq, const float* __restrict__ iasx, const float* __restrict__ iaxsum,
-@@ -1255,10 +1649,11 @@ __global__ __launch_bounds__(256) void fq4_gate_up_swiglu_split(
+@@ -1255,10 +1726,11 @@ __global__ __launch_bounds__(256) void fq4_gate_up_swiglu_split(
  #pragma unroll
      for (uint32_t gi = 0; gi < (uint32_t) GSTEP; gi++) {
        const uint4 ww = ww_all[gi];
@@ -3715,7 +3804,7 @@ index c4b05e05..edaa7225 100644
  #pragma unroll
        for (int rn = 0; rn < RN; rn += 2) {
          const uint32_t tc0 = (uint32_t) rn * kTile + lr;
-@@ -1280,8 +1675,10 @@ __global__ __launch_bounds__(256) void fq4_gate_up_swiglu_split(
+@@ -1280,8 +1752,10 @@ __global__ __launch_bounds__(256) void fq4_gate_up_swiglu_split(
            f1[j] = (float) id1[j];
          }
  #pragma unroll
@@ -3727,7 +3816,7 @@ index c4b05e05..edaa7225 100644
            sb[rn + 1][j] = fmaf(sx1, f1[j], sb[rn + 1][j]);
          }
        }
-@@ -1294,16 +1691,36 @@ __global__ __launch_bounds__(256) void fq4_gate_up_swiglu_split(
+@@ -1294,16 +1768,36 @@ __global__ __launch_bounds__(256) void fq4_gate_up_swiglu_split(
          d0 = dp4[0], d1 = dp4[1], dm0 = dmp4[0], dm1 = dmp4[1];
        }
        const float dv[8] = {d0.x, d0.y, d0.z, d0.w, d1.x, d1.y, d1.z, d1.w};
@@ -3768,7 +3857,7 @@ index c4b05e05..edaa7225 100644
          }
        }
      }
-@@ -1408,6 +1825,146 @@ __global__ __launch_bounds__(256) void fq4_gate_up_swiglu_split(
+@@ -1408,6 +1902,146 @@ __global__ __launch_bounds__(256) void fq4_gate_up_swiglu_split(
    }
  }
  
@@ -3915,7 +4004,7 @@ index c4b05e05..edaa7225 100644
  __global__ __launch_bounds__(256) void sum8_xsum_kernel(const float* __restrict__ part, uint64_t tot,
                                                          float* __restrict__ out) {
    const uint64_t idx = (uint64_t) blockIdx.x * 256u + threadIdx.x;
-@@ -1578,7 +2135,8 @@ __device__ __attribute__((always_inline)) inline void mg_qk_rope_kv_body(
+@@ -1578,7 +2212,8 @@ __device__ __attribute__((always_inline)) inline void mg_qk_rope_kv_body(
    const uint32_t t = blockIdx.x, h = blockIdx.y, d = threadIdx.x;
    if (t >= rn.n_tok) return;
    const int32_t pos = rn.pos0 + (int32_t) t;
@@ -3925,7 +4014,7 @@ index c4b05e05..edaa7225 100644
    const float cs = is_swa ? cosf(a) : 1.0f, sn = is_swa ? sinf(a) : 0.0f;
  
    if (h < heads) {
-@@ -1631,7 +2189,7 @@ __global__ __launch_bounds__(kHalf) void mg_qk_rope_kv_ctrl_kernel(MgKvCtrl ctrl
+@@ -1631,7 +2266,7 @@ __global__ __launch_bounds__(kHalf) void mg_qk_rope_kv_ctrl_kernel(MgKvCtrl ctrl
                                                                     uint32_t page_shift) {
    const uint32_t r = blockIdx.z;
    const uint32_t off = ctrl.off[r];
@@ -3934,7 +4023,7 @@ index c4b05e05..edaa7225 100644
    rn.q = ctrl.q + (uint64_t) off * heads * kHead;
    rn.k = ctrl.k + (uint64_t) off * kv_heads * kHead;
    rn.v = ctrl.v + (uint64_t) off * kv_heads * kHead;
-@@ -1660,8 +2218,9 @@ __device__ __attribute__((always_inline)) inline void mg_qk_rope_kv_fast_body(
+@@ -1660,8 +2295,9 @@ __device__ __attribute__((always_inline)) inline void mg_qk_rope_kv_fast_body(
    const uint32_t t = blockIdx.x, tid = threadIdx.x, wave = tid >> 5, lane = tid & 31u;
    if (t >= rn.n_tok) return;
    const int32_t pos = rn.pos0 + (int32_t) t;
@@ -3945,7 +4034,7 @@ index c4b05e05..edaa7225 100644
      scs[tid] = is_swa ? cosf(a) : 1.0f;
      ssn[tid] = is_swa ? sinf(a) : 0.0f;
    }
-@@ -1747,7 +2306,7 @@ __global__ __launch_bounds__(256) void mg_qk_rope_kv_fast_ctrl_kernel(MgKvCtrl c
+@@ -1747,7 +2383,7 @@ __global__ __launch_bounds__(256) void mg_qk_rope_kv_fast_ctrl_kernel(MgKvCtrl c
                                                                        uint32_t ring_slots, uint32_t page_shift) {
    const uint32_t r = blockIdx.y;
    const uint32_t off = ctrl.off[r];
@@ -3954,7 +4043,7 @@ index c4b05e05..edaa7225 100644
    rn.q = ctrl.q + (uint64_t) off * heads * kHead;
    rn.k = ctrl.k + (uint64_t) off * kv_heads * kHead;
    rn.v = ctrl.v + (uint64_t) off * kv_heads * kHead;
-@@ -1761,6 +2320,116 @@ __global__ __launch_bounds__(256) void mg_qk_rope_kv_fast_ctrl_kernel(MgKvCtrl c
+@@ -1761,6 +2397,116 @@ __global__ __launch_bounds__(256) void mg_qk_rope_kv_fast_ctrl_kernel(MgKvCtrl c
    mg_qk_rope_kv_fast_body(rn, heads, kv_heads, wq, wk, eps, is_swa, freq, kv_fmt, ring_slots, page_shift);
  }
  
@@ -4071,7 +4160,7 @@ index c4b05e05..edaa7225 100644
  __global__ __launch_bounds__(kThreads) void scale_softcap_kernel(float* __restrict__ x, uint64_t n, float scale,
                                                                   float cap) {
    const uint64_t i = (uint64_t) blockIdx.x * kThreads + threadIdx.x;
-@@ -3486,17 +4155,22 @@ static bool dispatch_fq4(const MultiSpec& ms, uint32_t total_tiles, uint32_t nb,
+@@ -3486,17 +4232,22 @@ static bool dispatch_fq4(const MultiSpec& ms, uint32_t total_tiles, uint32_t nb,
      fq4_wmma_blds_m16_kernel<4u, 4><<<blocks, 128, 0, s>>>(ms, nb, n, act->q, act->sx, act->xsum);
      return ok();
    }
@@ -4099,7 +4188,45 @@ index c4b05e05..edaa7225 100644
    return ok();
  #endif
  }
-@@ -3681,7 +4355,7 @@ extern "C" bool fq4_gate_up_swiglu(const void* wg, const void* wu, uint32_t rows
+@@ -3569,6 +4320,37 @@ extern "C" bool fq4_swiglu_quant(const float* gate, const float* up, uint32_t n,
+   return ok();
+ }
+ 
++extern "C" bool fq4_logits_band_tiles(const float* logits, uint32_t vocab, uint32_t row0, uint32_t n_rows,
++                                      uint32_t tile_lo, uint32_t tile_hi, uint32_t band_tiles, float hot_delta,
++                                      float* tile_max_buf, uint32_t* gmax_ord_buf, uint64_t* out_bits,
++                                      uint32_t out_words, void* stream) {
++#if defined(__CUDACC__)
++  (void) logits, (void) vocab, (void) row0, (void) n_rows, (void) tile_lo, (void) tile_hi, (void) band_tiles,
++      (void) hot_delta, (void) tile_max_buf, (void) gmax_ord_buf, (void) out_bits, (void) out_words, (void) stream;
++  return false;
++#else
++  if (!logits || !vocab || (vocab % kTile) != 0u || !n_rows || !band_tiles || !tile_max_buf || !gmax_ord_buf ||
++      !out_bits || !std::isfinite(hot_delta) || hot_delta < 0.0f)
++    return false;
++  const uint32_t total_tiles = vocab / kTile;
++  const uint32_t need_words = (total_tiles + 63u) / 64u;
++  if (tile_lo >= tile_hi || tile_hi > total_tiles || out_words < need_words) return false;
++  const uint32_t span = tile_hi - tile_lo;
++  const uint32_t n_bands = (span + band_tiles - 1u) / band_tiles;
++  const uint32_t max_ctas = (total_tiles + 15u) / 16u;
++  const uint32_t mark_ctas = (n_bands + 255u) / 256u;
++  if (!launches::grid_ok(max_ctas) || !launches::grid_ok(mark_ctas)) return false;
++  clear_band_bufs_kernel<<<1u, 256u, 0, st(stream)>>>(gmax_ord_buf, out_bits, out_words);
++  if (!ok()) return false;
++  logits_tile_max_kernel<<<max_ctas, 256u, 0, st(stream)>>>(logits, vocab, row0, n_rows, tile_lo, tile_hi,
++                                                            tile_max_buf, gmax_ord_buf);
++  if (!ok()) return false;
++  logits_band_mark_kernel<<<mark_ctas, 256u, 0, st(stream)>>>(tile_max_buf, gmax_ord_buf, tile_lo, tile_hi,
++                                                              band_tiles, hot_delta, out_bits);
++  return ok();
++#endif
++}
++
+ extern "C" bool fq4_mat_multi(const Fq4Out* outs, uint32_t n_out, uint32_t cols, const Fq4Act* act, uint32_t n,
+                               void* stream) {
+   if (!outs || !n_out || n_out > FQ4_JOINT_MAX || !act || !act->q || !act->sx || !act->xsum || !n || !cols ||
+@@ -3681,7 +4463,7 @@ extern "C" bool fq4_gate_up_swiglu(const void* wg, const void* wu, uint32_t rows
    if (out_act->part) {
      const uint64_t tot = (uint64_t) n * ob;
      if (!launches::grid_ok(tot)) return false;
@@ -4108,7 +4235,7 @@ index c4b05e05..edaa7225 100644
        const uint32_t nt_blks = (n + 31u) / 32u;
        if (nt_blks > launches::kMaxGridY) return false;
        fq4_gate_up_swiglu_split<2, 4, 16><<<dim3(ob * 4u, nt_blks), 256, 0, st(stream)>>>(
-@@ -3690,9 +4364,15 @@ extern "C" bool fq4_gate_up_swiglu(const void* wg, const void* wu, uint32_t rows
+@@ -3690,9 +4472,15 @@ extern "C" bool fq4_gate_up_swiglu(const void* wg, const void* wu, uint32_t rows
      } else {
        const uint32_t nt_blks = (n + 63u) / 64u;
        if (nt_blks > launches::kMaxGridY) return false;
@@ -4127,7 +4254,7 @@ index c4b05e05..edaa7225 100644
      }
      if (!ok()) return false;
      sum8_xsum_kernel<<<grid(tot), 256, 0, st(stream)>>>(out_act->part, tot, out_act->xsum);
-@@ -3728,12 +4408,23 @@ extern "C" bool mg_qk_rope_kv_runs(const MgKvRun* runs, uint32_t n_runs, uint32_
+@@ -3728,12 +4516,23 @@ extern "C" bool mg_qk_rope_kv_runs(const MgKvRun* runs, uint32_t n_runs, uint32_
      for (uint32_t i = 0; i < cnt; i++) {
        b.r[i] = runs[at + i];
        if (!b.r[i].q || !b.r[i].k || !b.r[i].v || !b.r[i].k_cache || !b.r[i].v_cache || b.r[i].pos0 < 0) return false;
@@ -4152,7 +4279,7 @@ index c4b05e05..edaa7225 100644
      } else {
        mg_qk_rope_kv_kernel<<<dim3(max_t, heads + kv_heads, cnt), kHalf, 0, st(stream)>>>(
            b, heads, kv_heads, wq, wk, eps, is_swa, freq, kv_fmt, ring_slots, page_shift);
-@@ -3763,9 +4454,12 @@ extern "C" bool mg_qk_rope_kv_ctrl(const MgKvCtrl* ctrl, uint32_t heads, uint32_
+@@ -3763,9 +4562,12 @@ extern "C" bool mg_qk_rope_kv_ctrl(const MgKvCtrl* ctrl, uint32_t heads, uint32_
      while ((1u << page_shift) < page_size) page_shift++;
    }
    const MgInvFreq freq = is_swa ? mg_inv_freq(rope_base) : MgInvFreq{};
@@ -4166,7 +4293,7 @@ index c4b05e05..edaa7225 100644
    } else {
      mg_qk_rope_kv_ctrl_kernel<<<dim3(ctrl->max_tok, heads + kv_heads, ctrl->n_runs), kHalf, 0, st(stream)>>>(
          *ctrl, heads, kv_heads, wq, wk, eps, is_swa, freq, kv_fmt, ring_slots, page_shift);
-@@ -3780,3 +4474,243 @@ extern "C" bool mg_scale_softcap(float* x, uint64_t n, float scale, float cap, v
+@@ -3780,3 +4582,243 @@ extern "C" bool mg_scale_softcap(float* x, uint64_t n, float scale, float cap, v
    scale_softcap_kernel<<<grid(n), kThreads, 0, st(stream)>>>(x, n, scale, cap);
    return ok();
  }
@@ -4929,7 +5056,7 @@ index 35e7cba8..e174181b 100644
    hi = __builtin_bit_cast(uint32_t, __hfma2(__hadd2(__builtin_bit_cast(__half2, h1), bias), d2, m2));
  }
 diff --git a/kernels/q4x_dflash.hip b/kernels/q4x_dflash.hip
-index c5081d1f..703321d6 100644
+index c5081d1f..52767fd5 100644
 --- a/kernels/q4x_dflash.hip
 +++ b/kernels/q4x_dflash.hip
 @@ -646,10 +646,25 @@ __device__ inline void wave_topk_offer(float& v_top, int32_t& i_top, float& tv,
@@ -5156,7 +5283,7 @@ index c5081d1f..703321d6 100644
  }
  
  // 1 wave (32 threads) per lane: cooperatively precomputes ph[r] = q8(pred[prev][r]) * hp[j][r] into LDS in 256-float
-@@ -765,11 +876,451 @@ __device__ __forceinline__ void q4k_sub(const uint4& hdr, uint32_t g, float& d_o
+@@ -765,11 +876,458 @@ __device__ __forceinline__ void q4k_sub(const uint4& hdr, uint32_t g, float& d_o
    ndm_out = -quant::mul(quant::f16(dd >> 16), (float) mn);
  }
  
@@ -5165,7 +5292,6 @@ index c5081d1f..703321d6 100644
 -// accumulates in exact ascending i = 0..rank-1 order (0-ULP bit-exact, ~10x faster on BF16 rank=256).
 -template <int CB>
 +#if !defined(__CUDACC__)
-+constexpr uint32_t kSelWave = 32;
 +constexpr uint32_t kSelSampMax = 16;
 +
 +struct SelSampBatch {
@@ -5504,22 +5630,27 @@ index c5081d1f..703321d6 100644
 +
 +// Compute full [rows][k][k] bigram transition score lattice for single-lane branching tree verification:
 +// blockIdx.y = depth row j (0..rows-1), blockIdx.x = parent candidate index p (0..k-1; j==0 uses p==0 with anchor0).
-+// Exact left-associative (pred[prev] * hp[j]) * succ[cand] matching select_lanes_kernel 0-ULP!
++// 16-warp (512-thread) coalesced succ[cand] LDS burst (1 warp/candidate, k<=16) matching select_lanes_kernel 0-ULP!
 +template <int CB>
-+__global__ __launch_bounds__(kSelWave) void tree_scores_kernel(
++__global__ __launch_bounds__(512) void tree_scores_kernel(
 +    const float* __restrict__ val, const int32_t* __restrict__ idx, uint32_t rows, uint32_t k,
 +    const float* __restrict__ hp, uint32_t rank, const uint8_t* __restrict__ pred, const uint8_t* __restrict__ succ,
 +    uint32_t vocab, int32_t anchor0, float post_softcap, float* __restrict__ scores) {
-+  __shared__ float ph[kSelStage];
-+  const uint32_t p = blockIdx.x, j = blockIdx.y, lane = threadIdx.x;
++  const uint32_t p = blockIdx.x, j = blockIdx.y;
 +  if (j == 0u && p > 0u) return;
++  __shared__ float ph[kSelStage];
++  __shared__ __attribute__((aligned(16))) uint16_t sh_bf16[Q4X_DF_TOPK][CB == kCbBf16 ? kSelStage : 1];
++  __shared__ int8_t sh_q8[Q4X_DF_TOPK][CB == kCbQ8 ? kSelStage : 1];
++  __shared__ float sh_q8s[Q4X_DF_TOPK][CB == kCbQ8 ? (kSelStage / Q4X_KV_BLOCK) : 1];
++  __shared__ __attribute__((aligned(16))) uint32_t sh_q4[Q4X_DF_TOPK][CB == kCbQ4K ? (QTYPE_Q4_K_BYTES / 4u) : 1];
++  const uint32_t tid = threadIdx.x, warp = tid >> 5, lane = tid & 31u;
 +  const uint64_t rb = CB == kCbBf16 ? (uint64_t) rank * 2u
 +                      : CB == kCbQ4K ? (uint64_t) (rank / QTYPE_Q4_K_VALUES) * QTYPE_Q4_K_BYTES
 +                                     : (uint64_t) (rank / Q4X_KV_BLOCK) * Q4X_KV_BLOCK_BYTES;
 +  const int32_t prev = (j == 0u) ? anchor0 : idx[(uint64_t) (j - 1u) * k + p];
 +  const bool prev_ok = prev >= 0 && (uint32_t) prev < vocab;
-+  const int32_t cand = lane < k ? idx[(uint64_t) j * k + lane] : -1;
-+  const bool cand_ok = prev_ok && lane < k && cand >= 0 && (uint32_t) cand < vocab;
++  const int32_t cand = warp < k ? idx[(uint64_t) j * k + warp] : -1;
++  const bool cand_ok = prev_ok && warp < k && cand >= 0 && (uint32_t) cand < vocab;
 +  const uint8_t* p_row = prev_ok ? pred + (uint64_t) (uint32_t) prev * rb : nullptr;
 +  const uint8_t* s_row = cand_ok ? succ + (uint64_t) (uint32_t) cand * rb : nullptr;
 +  const float* hp_j = hp + (uint64_t) j * rank;
@@ -5528,33 +5659,51 @@ index c5081d1f..703321d6 100644
 +    for (uint32_t r0 = 0; r0 < rank; r0 += kSelStage) {
 +      const uint32_t chunk = rank - r0 < kSelStage ? rank - r0 : kSelStage;
 +      const uint32_t nblk = chunk / Q4X_KV_BLOCK;
-+      if constexpr (CB == kCbQ4K) {
-+        const uint8_t* pb = p_row + (uint64_t) (r0 / QTYPE_Q4_K_VALUES) * QTYPE_Q4_K_BYTES;
-+        const uint4 hdr = *(const uint4*) pb;
-+        for (uint32_t b = 0; b < 8u; b++) {
++      if (tid < chunk) {
++        if constexpr (CB == kCbBf16) {
++          const float pv = __uint_as_float((uint32_t) ((const uint16_t*) p_row)[r0 + tid] << 16);
++          ph[tid] = pv * hp_j[r0 + tid];
++        } else if constexpr (CB == kCbQ4K) {
++          const uint8_t* pb = p_row + (uint64_t) (r0 / QTYPE_Q4_K_VALUES) * QTYPE_Q4_K_BYTES;
++          const uint4 hdr = *(const uint4*) pb;
++          const uint32_t b = tid >> 5, bi = tid & 31u;
 +          float d, ndm;
 +          q4k_sub(hdr, b, d, ndm);
-+          const int q = (int) ((pb[16u + (b >> 1) * 32u + lane] >> (4u * (b & 1u))) & 0x0Fu);
-+          const uint32_t off = b * 32u;
-+          ph[off + lane] = fmaf(d, (float) q, ndm) * hp_j[r0 + off + lane];
++          const int q = (int) ((pb[16u + (b >> 1) * 32u + bi] >> (4u * (b & 1u))) & 0x0Fu);
++          ph[tid] = fmaf(d, (float) q, ndm) * hp_j[r0 + tid];
++        } else {
++          const uint32_t b = tid / Q4X_KV_BLOCK, bi = tid & (Q4X_KV_BLOCK - 1u);
++          const uint8_t* pb = p_row + (uint64_t) (r0 / Q4X_KV_BLOCK + b) * Q4X_KV_BLOCK_BYTES;
++          const float ps = __half2float(*(const __half*) pb);
++          ph[tid] = (ps * (float) (int8_t) pb[2u + bi]) * hp_j[r0 + tid];
 +        }
-+      } else {
-+        for (uint32_t b = 0; b < nblk; b++) {
-+          const uint32_t off = b * Q4X_KV_BLOCK;
-+          if constexpr (CB == kCbBf16) {
-+            const float pv = __uint_as_float((uint32_t) ((const uint16_t*) p_row)[r0 + off + lane] << 16);
-+            ph[off + lane] = pv * hp_j[r0 + off + lane];
++      }
++      if (cand_ok) {
++        if constexpr (CB == kCbBf16) {
++          const uint16_t* sp = (const uint16_t*) s_row + r0;
++          if (chunk == kSelStage && (((uintptr_t) sp) & 15u) == 0u) {
++            ((uint4*) sh_bf16[warp])[lane] = ((const uint4*) sp)[lane];
 +          } else {
-+            const uint8_t* pb = p_row + (uint64_t) ((r0 + off) / Q4X_KV_BLOCK) * Q4X_KV_BLOCK_BYTES;
-+            const float ps = __half2float(*(const __half*) pb);
-+            ph[off + lane] = (ps * (float) (int8_t) pb[2 + lane]) * hp_j[r0 + off + lane];
++            for (uint32_t off = lane; off < chunk; off += 32u) sh_bf16[warp][off] = sp[off];
++          }
++        } else if constexpr (CB == kCbQ4K) {
++          const uint32_t* sp = (const uint32_t*) (s_row + (uint64_t) (r0 / QTYPE_Q4_K_VALUES) * QTYPE_Q4_K_BYTES);
++          for (uint32_t off = lane; off < QTYPE_Q4_K_BYTES / 4u; off += 32u) sh_q4[warp][off] = sp[off];
++        } else {
++          for (uint32_t b = 0; b < nblk; b++) {
++            const uint8_t* sb = s_row + (uint64_t) (r0 / Q4X_KV_BLOCK + b) * Q4X_KV_BLOCK_BYTES;
++            if (lane == 0u) sh_q8s[warp][b] = __half2float(*(const __half*) sb);
++            sh_q8[warp][b * Q4X_KV_BLOCK + lane] = (int8_t) sb[2u + lane];
 +          }
 +        }
 +      }
 +      __syncthreads();
-+      if (cand_ok) {
-+        if constexpr (CB == kCbQ4K) {
-+          const uint8_t* sb = s_row + (uint64_t) (r0 / QTYPE_Q4_K_VALUES) * QTYPE_Q4_K_BYTES;
++      if (cand_ok && lane == 0u) {
++        if constexpr (CB == kCbBf16) {
++          for (uint32_t i = 0; i < chunk; i++)
++            s = s + ph[i] * __uint_as_float((uint32_t) sh_bf16[warp][i] << 16);
++        } else if constexpr (CB == kCbQ4K) {
++          const uint8_t* sb = (const uint8_t*) sh_q4[warp];
 +          const uint4 hdr = *(const uint4*) sb;
 +          for (uint32_t b = 0; b < 8u; b++) {
 +            float d, ndm;
@@ -5567,40 +5716,25 @@ index c5081d1f..703321d6 100644
 +          }
 +        } else {
 +          for (uint32_t b = 0; b < nblk; b++) {
++            const float ss = sh_q8s[warp][b];
 +            const uint32_t off = b * Q4X_KV_BLOCK;
-+            if constexpr (CB == kCbBf16) {
-+              const uint16_t* sb = (const uint16_t*) s_row + r0 + off;
 +#pragma unroll 8
-+              for (uint32_t i = 0; i < Q4X_KV_BLOCK; i++)
-+                s = s + ph[off + i] * __uint_as_float((uint32_t) sb[i] << 16);
-+            } else {
-+              const uint8_t* sb = s_row + (uint64_t) ((r0 + off) / Q4X_KV_BLOCK) * Q4X_KV_BLOCK_BYTES;
-+              const float ss = __half2float(*(const __half*) sb);
-+              const uint8_t* q8 = sb + 2;
-+#pragma unroll
-+              for (uint32_t i = 0; i < Q4X_KV_BLOCK; i += 4u) {
-+                uint32_t w4;
-+                __builtin_memcpy(&w4, q8 + i, 4);
-+                s = s + ph[off + i + 0u] * (ss * (float) (int8_t) (w4 & 0xffu));
-+                s = s + ph[off + i + 1u] * (ss * (float) (int8_t) ((w4 >> 8) & 0xffu));
-+                s = s + ph[off + i + 2u] * (ss * (float) (int8_t) ((w4 >> 16) & 0xffu));
-+                s = s + ph[off + i + 3u] * (ss * (float) (int8_t) ((w4 >> 24) & 0xffu));
-+              }
-+            }
++            for (uint32_t i = 0; i < Q4X_KV_BLOCK; i++)
++              s = s + ph[off + i] * (ss * (float) sh_q8[warp][off + i]);
 +          }
 +        }
 +      }
 +      __syncthreads();
 +    }
 +  }
-+  if (lane < k) {
++  if (warp < k && lane == 0u) {
 +    float out_sc = -INFINITY;
 +    if (cand_ok) {
-+      float v = val[(uint64_t) j * k + lane] + s;
++      float v = val[(uint64_t) j * k + warp] + s;
 +      if (post_softcap > 0.0f) v = post_softcap * tanhf(v / post_softcap);
 +      if (!isnan(v)) out_sc = v;
 +    }
-+    scores[((uint64_t) j * k + p) * k + lane] = out_sc;
++    scores[((uint64_t) j * k + p) * k + warp] = out_sc;
 +  }
 +}
 +#else
@@ -5612,7 +5746,7 @@ index c5081d1f..703321d6 100644
      const float* __restrict__ val, const int32_t* __restrict__ idx, uint32_t rows, uint32_t k,
      const float* __restrict__ hp, uint32_t rank, const uint8_t* __restrict__ pred, const uint8_t* __restrict__ succ,
      uint32_t vocab, const int32_t* __restrict__ anchors, int32_t anchor0, float post_softcap,
-@@ -904,6 +1455,7 @@ __global__ __launch_bounds__(512) void select_lanes_kernel(
+@@ -904,6 +1462,7 @@ __global__ __launch_bounds__(512) void select_lanes_kernel(
      prev = sh_pick;
    }
  }
@@ -5620,7 +5754,7 @@ index c5081d1f..703321d6 100644
  
  template <bool X16, bool SKIP_ANCHOR>
  bool launch_conv_add_rms(uint32_t blocks, bool narrow, const float* x, uint32_t total, uint32_t out_rows,
-@@ -1146,26 +1698,47 @@ extern "C" bool q4x_df_topk(const float* logits, uint32_t rows, uint32_t vocab,
+@@ -1146,26 +1705,47 @@ extern "C" bool q4x_df_topk(const float* logits, uint32_t rows, uint32_t vocab,
                              void* stream) {
    if (!logits || !val || !idx || !rows || !k || k > Q4X_DF_TOPK || vocab < k || vocab > (uint32_t) INT32_MAX)
      return false;
@@ -5675,7 +5809,7 @@ index c5081d1f..703321d6 100644
  extern "C" bool q4x_df_select(const float* val, const int32_t* idx, uint32_t rows, uint32_t k, const float* hp,
                                uint32_t rank, const void* pred, const void* succ, uint32_t vocab, int32_t anchor,
                                float post_softcap, int32_t* path, void* stream) {
-@@ -1173,37 +1746,93 @@ extern "C" bool q4x_df_select(const float* val, const int32_t* idx, uint32_t row
+@@ -1173,37 +1753,93 @@ extern "C" bool q4x_df_select(const float* val, const int32_t* idx, uint32_t row
        rank % Q4X_KV_BLOCK || !vocab || anchor < 0 || (uint32_t) anchor >= vocab || !std::isfinite(post_softcap) ||
        !(post_softcap >= 0.0f))
      return false;
@@ -5785,7 +5919,7 @@ index c5081d1f..703321d6 100644
  extern "C" bool q4x_df_select_lanes(const float* val, const int32_t* idx, uint32_t lanes, uint32_t rows_per_lane,
                                      uint32_t k, const float* hp, uint32_t rank, const void* pred, const void* succ,
                                      uint32_t vocab, const int32_t* anchors, float post_softcap, int32_t* path,
-@@ -1211,3 +1840,34 @@ extern "C" bool q4x_df_select_lanes(const float* val, const int32_t* idx, uint32
+@@ -1211,3 +1847,34 @@ extern "C" bool q4x_df_select_lanes(const float* val, const int32_t* idx, uint32
    return q4x_df_select_lanes_typed(val, idx, lanes, rows_per_lane, k, hp, rank, QTYPE_Q8_0, pred, succ, vocab, anchors,
                                     post_softcap, path, stream);
  }
@@ -5806,15 +5940,15 @@ index c5081d1f..703321d6 100644
 +  if (cb_type != QTYPE_Q8_0 && cb_type != QTYPE_BF16 && !is_q4k) return false;
 +  const dim3 grid(k, rows);
 +  if (cb_type == QTYPE_Q8_0)
-+    tree_scores_kernel<kCbQ8><<<grid, kSelWave, 0, st(stream)>>>(
++    tree_scores_kernel<kCbQ8><<<grid, 512, 0, st(stream)>>>(
 +        val, idx, rows, k, hp, rank, (const uint8_t*) pred, (const uint8_t*) succ, vocab, anchor0, post_softcap,
 +        scores);
 +  else if (cb_type == QTYPE_BF16)
-+    tree_scores_kernel<kCbBf16><<<grid, kSelWave, 0, st(stream)>>>(
++    tree_scores_kernel<kCbBf16><<<grid, 512, 0, st(stream)>>>(
 +        val, idx, rows, k, hp, rank, (const uint8_t*) pred, (const uint8_t*) succ, vocab, anchor0, post_softcap,
 +        scores);
 +  else
-+    tree_scores_kernel<kCbQ4K><<<grid, kSelWave, 0, st(stream)>>>(
++    tree_scores_kernel<kCbQ4K><<<grid, 512, 0, st(stream)>>>(
 +        val, idx, rows, k, hp, rank, (const uint8_t*) pred, (const uint8_t*) succ, vocab, anchor0, post_softcap,
 +        scores);
 +  return ok();
@@ -7883,7 +8017,7 @@ index dfd31b0f..19ec3776 100644
                          .max_tokens = f->max_tokens,
                          .max_keys = f->max_ctx,
 diff --git a/src/mg/hip_mg_draft.c b/src/mg/hip_mg_draft.c
-index 8c1ee0d1..d59a0f0a 100644
+index 8c1ee0d1..5d3c9930 100644
 --- a/src/mg/hip_mg_draft.c
 +++ b/src/mg/hip_mg_draft.c
 @@ -15,6 +15,8 @@ typedef struct MgDfAdapter
@@ -7947,8 +8081,9 @@ index 8c1ee0d1..d59a0f0a 100644
      return a->br.std.host.mat_n(&a->br.std, t, rows, y, ys, k, cols, x, xs, n, ready);
 -  return df_fq4_run_k(a, t, rows, y, ys, k, cols, x, xs, n);
 +  return df_fq4_run_k(a, t, rows, y, ys, k, cols, x, xs, n, ready);
-+}
-+
+ }
+ 
+-static bool h_df_ffn(void *c, const Q4xDflashLayer *L, uint32_t D, uint32_t ff, uint32_t n, const float *x, float *out)
 +static int h_df_conv_fq4(void *c, int layer, int slot, const float *x, uint32_t lanes, uint32_t B, uint32_t D,
 +                         uint32_t group, const float *base, const float *dyn, uint32_t dyn_stride)
 +{
@@ -7980,9 +8115,8 @@ index 8c1ee0d1..d59a0f0a 100644
 +  }
 +  a->th_quant_n = 0u;
 +  return fq4_df_conv_quant(x, lanes, B, D, group, base, dyn, dyn_stride, &f->act_d, f->st) ? 1 : -1;
- }
- 
--static bool h_df_ffn(void *c, const Q4xDflashLayer *L, uint32_t D, uint32_t ff, uint32_t n, const float *x, float *out)
++}
++
 +static bool h_df_ffn(void *c, const Q4xDflashLayer *L, uint32_t D, uint32_t ff, uint32_t n, const float *x, float *out,
 +                     bool ready)
  {
@@ -8116,7 +8250,7 @@ index 8c1ee0d1..d59a0f0a 100644
    if (!a->f->df_w4a8)
      return;
    out->ctx = a;
-@@ -252,23 +342,115 @@ static void a_customize_host(void *c, DfHost *out)
+@@ -252,23 +342,117 @@ static void a_customize_host(void *c, DfHost *out)
    out->embed = h_embed;
    out->head = h_head;
    out->after_sync = h_df_after_sync;
@@ -8152,17 +8286,18 @@ index 8c1ee0d1..d59a0f0a 100644
 +      mg_seq_shortlist_add(seqs[i], y[i]);
 +  const uint32_t total = f->df_total_tiles;
 +  const uint32_t cutoff = (total * 93u) / 100u;
++  const bool use_ctx = f->df_band_tiles > 0u;
 +  if (lanes == 1u)
 +  {
 +    const MgSeq *s = seqs[0];
-+    if (!s || !s->shortlist_bits || s->shortlist_count >= cutoff)
++    if (!s || !s->shortlist_bits || s->shortlist_count >= cutoff || (use_ctx && !s->has_ctx))
 +      return;
-+    if (f->df_tile_seq != s || f->df_tile_gen != s->shortlist_gen)
++    if (f->df_tile_seq != s || f->df_tile_gen != s->shortlist_gen || f->df_tile_ctx_gen != s->ctx_gen)
 +    {
 +      uint32_t n = 0u;
 +      for (uint32_t w = 0; w < s->shortlist_words; w++)
 +      {
-+        uint64_t m = s->shortlist_bits[w];
++        uint64_t m = s->shortlist_bits[w] | (use_ctx && s->ctx_bits ? s->ctx_bits[w] : 0ull);
 +        const uint32_t base = w << 6;
 +        while (m)
 +        {
@@ -8173,6 +8308,7 @@ index 8c1ee0d1..d59a0f0a 100644
 +      }
 +      f->df_tile_seq = s;
 +      f->df_tile_gen = s->shortlist_gen;
++      f->df_tile_ctx_gen = s->ctx_gen;
 +      f->df_tile_n = n;
 +    }
 +    if (f->df_tile_n > 0u && f->df_tile_n < cutoff)
@@ -8187,10 +8323,10 @@ index 8c1ee0d1..d59a0f0a 100644
 +    merged[w] = 0ull;
 +  for (uint32_t i = 0; i < lanes; i++)
 +  {
-+    if (!seqs[i] || !seqs[i]->shortlist_bits)
++    if (!seqs[i] || !seqs[i]->shortlist_bits || (use_ctx && !seqs[i]->has_ctx))
 +      return;
 +    for (uint32_t w = 0; w < words; w++)
-+      merged[w] |= seqs[i]->shortlist_bits[w];
++      merged[w] |= seqs[i]->shortlist_bits[w] | (use_ctx && seqs[i]->ctx_bits ? seqs[i]->ctx_bits[w] : 0ull);
 +  }
 +  uint32_t cnt = 0u;
 +  for (uint32_t w = 0; w < words; w++)
@@ -8234,7 +8370,7 @@ index 8c1ee0d1..d59a0f0a 100644
                                    .stream = f->st,
                                    .x16 = f->x16,
                                    .x16_rows = f->x16_rows,
-@@ -288,7 +470,7 @@ static DfBatchCtx batch_ctx(MgForward *f, MgDfAdapter *a)
+@@ -288,7 +472,7 @@ static DfBatchCtx batch_ctx(MgForward *f, MgDfAdapter *a)
                    .df_ring = f->df_ring,
                    .window_override = f->df_window,
                    .max_ctx = f->max_ctx,
@@ -8243,7 +8379,7 @@ index 8c1ee0d1..d59a0f0a 100644
                    .seed_mm_min = 0u,
                    .seed_mm_retry = false,
                    .draft_mm_retry = true,
-@@ -350,8 +532,9 @@ bool mg_dflash_seed(MgForward *f, MgSeq *s, int32_t from, int32_t to, char err[O
+@@ -350,8 +534,9 @@ bool mg_dflash_seed(MgForward *f, MgSeq *s, int32_t from, int32_t to, char err[O
    return mg_dflash_seed_all(f, &s, &from, &to, 1, err);
  }
  
@@ -8255,7 +8391,7 @@ index 8c1ee0d1..d59a0f0a 100644
  {
    osmos_clear(err);
    if (f)
-@@ -365,9 +548,12 @@ bool mg_dflash_draft_all(MgForward *f, MgSeq *const *s, const int32_t *y, uint32
+@@ -365,17 +550,29 @@ bool mg_dflash_draft_all(MgForward *f, MgSeq *const *s, const int32_t *y, uint32
      if (!s[i] || s[i]->f != f)
        return osmos_fail(err, "mg: invalid sequence for drafting");
      views[i] = seq_view(f, s[i]);
@@ -8268,7 +8404,11 @@ index 8c1ee0d1..d59a0f0a 100644
    const DfBatchCtx b = batch_ctx(f, &a);
    if (!df_draft_all_exec(&b, views, y, lanes, max, conf_min, cum_min, drafts, conf, stride, counts, err))
      return false;
-@@ -376,6 +562,12 @@ bool mg_dflash_draft_all(MgForward *f, MgSeq *const *s, const int32_t *y, uint32
+   if (f->pf.on > 0)
++  {
+     f->pf.draft_calls++, f->pf.draft_wall_s += osmos_now_s() - t0;
++    f->pf.draft_tiles_sum += (a.head_tile_ids && a.head_n_tiles) ? a.head_n_tiles : f->df_total_tiles;
++  }
    return true;
  }
  
@@ -8281,7 +8421,7 @@ index 8c1ee0d1..d59a0f0a 100644
  int mg_dflash_draft(MgForward *f, MgSeq *s, int32_t y, uint32_t max, float conf_min, float cum_min, int32_t *drafts,
                      float *conf, char err[OSMOS_ERR])
  {
-@@ -387,3 +579,25 @@ int mg_dflash_draft(MgForward *f, MgSeq *s, int32_t y, uint32_t max, float conf_
+@@ -387,3 +584,28 @@ int mg_dflash_draft(MgForward *f, MgSeq *s, int32_t y, uint32_t max, float conf_
    int count = 0;
    return mg_dflash_draft_all(f, &s, &y, 1, max, conf_min, cum_min, drafts, conf, max, &count, err) ? count : -1;
  }
@@ -8304,17 +8444,21 @@ index 8c1ee0d1..d59a0f0a 100644
 +  if (!df_draft_tree_exec(&b, &view, y, max_depth, max_nodes, out, err))
 +    return false;
 +  if (f->pf.on > 0)
++  {
 +    f->pf.draft_calls++, f->pf.draft_wall_s += osmos_now_s() - t0;
++    f->pf.draft_tiles_sum += (a.head_tile_ids && a.head_n_tiles) ? a.head_n_tiles : f->df_total_tiles;
++  }
 +  return true;
 +}
 diff --git a/src/mg/hip_mg_draft_make.c b/src/mg/hip_mg_draft_make.c
-index 0ce08f69..a77b091d 100644
+index 0ce08f69..9832cf3d 100644
 --- a/src/mg/hip_mg_draft_make.c
 +++ b/src/mg/hip_mg_draft_make.c
-@@ -1,10 +1,13 @@
+@@ -1,10 +1,14 @@
  /* Muse-Glimmer-1.5 DFlash-2 (B=16) drafter setup: tap/geometry validation, GPU upload, uniform-Q4_K -> FQ4 repack,
     K+V/gate+up joint concat for non-repacked tensors, coherent mapped overflow control, and DfBuf borrowing f->scratch */
 +#include <errno.h>
++#include <math.h>
  #include <stdlib.h>
 +#include <string.h>
  
@@ -8325,7 +8469,7 @@ index 0ce08f69..a77b091d 100644
  #include "osmos/gpu/upload.h"
  #include "osmos/model/qtype.h"
  
-@@ -26,7 +29,8 @@ bool mg_df_validate(MgForward *f, const Q4xDflash *df, uint32_t window, Q4xDflas
+@@ -26,7 +30,8 @@ bool mg_df_validate(MgForward *f, const Q4xDflash *df, uint32_t window, Q4xDflas
    gw.window = window ? (int)window : dg->window;
    gw.block = dg->block * MG_DRAFT_LANES;
    f->df_window = (uint32_t)gw.window < f->max_ctx ? (uint32_t)gw.window : f->max_ctx;
@@ -8335,7 +8479,7 @@ index 0ce08f69..a77b091d 100644
    *gw_out = gw;
    *scratch_out = df_buffers_scratch_bytes(&gw, f->max_tokens, f->max_ctx, f->df_ring);
    return *scratch_out > 0 || osmos_fail(err, "mg: invalid drafter buffer geometry");
-@@ -118,22 +122,152 @@ static bool repack_df_weights(MgForward *f, const Q4xDflash *df, char *err)
+@@ -118,22 +123,185 @@ static bool repack_df_weights(MgForward *f, const Q4xDflash *df, char *err)
    return true;
  }
  
@@ -8467,12 +8611,32 @@ index 0ce08f69..a77b091d 100644
 -  return df_common_bufs_init(&f->bufs, f->ledger, gw, f->max_tokens, f->max_ctx, f->df_ring, f->scratch,
 -                             f->scratch_bytes, &f->taps, &f->df_pin_overflow, &f->df_overflow, &f->df_ovf, &f->d, err);
 +
-+  /* Dynamic session-aware draft lm_head tile shortlist for FQ4 output head (0-ULP target parity) */
++  /* Dynamic session-aware + contextual band draft lm_head tile shortlist for FQ4 output head (0-ULP target parity) */
 +  const uint32_t V = (uint32_t)f->w->geo.n_vocab;
 +  if (mg_fq4(f, f->w->output) && !(V % FQ4_TILE_ROWS) && V >= 32768u && df_env_bool("OSMOS_DF_SHORTLIST", true))
 +  {
 +    const uint32_t total_tiles = V / FQ4_TILE_ROWS;
-+    uint32_t base_rows = 163840u;
++    uint32_t band_tiles = 32u;
++    const char *bt = getenv("OSMOS_DF_BAND_TILES");
++    if (bt && bt[0] >= '0' && bt[0] <= '9')
++    {
++      errno = 0;
++      char *end = NULL;
++      const unsigned long bv = strtoul(bt, &end, 10);
++      if (errno == 0 && end && end != bt && !*end)
++        band_tiles = bv == 0ul ? 0u : (bv > 64ul ? 64u : (uint32_t)bv);
++    }
++    float band_delta = 8.0f;
++    const char *bd = getenv("OSMOS_DF_BAND_DELTA");
++    if (bd && bd[0])
++    {
++      errno = 0;
++      char *end = NULL;
++      const float dv = strtof(bd, &end);
++      if (errno == 0 && end && end != bd && !*end && isfinite(dv) && dv >= 0.0f)
++        band_delta = dv;
++    }
++    uint32_t base_rows = band_tiles > 0u ? 32768u : 163840u;
 +    const char *bs = getenv("OSMOS_DF_SHORTLIST_BASE");
 +    if (bs && bs[0] >= '0' && bs[0] <= '9')
 +    {
@@ -8493,6 +8657,19 @@ index 0ce08f69..a77b091d 100644
 +      f->df_shortlist_base_tiles = base_rows / FQ4_TILE_ROWS;
 +      f->df_shortlist_special_lo =
 +          V >= 200000u ? (199936u / FQ4_TILE_ROWS) : (total_tiles > 128u ? total_tiles - 128u : 0u);
++      f->df_band_tiles = band_tiles;
++      f->df_band_delta = band_delta;
++      if (band_tiles > 0u && f->df_shortlist_base_tiles < f->df_shortlist_special_lo)
++      {
++        const uint32_t words = (total_tiles + 63u) / 64u;
++        if (!mg_alloc(&f->bufs, &f->df_tile_max, (uint64_t)total_tiles * sizeof(float)) ||
++            !mg_alloc(&f->bufs, &f->df_band_gmax, sizeof(uint32_t)) ||
++            !mg_mapped(&f->bufs, &f->df_pin_ctx_bits, &f->df_ctx_bits,
++                       (uint64_t)MG_MAX_RUNS * words * sizeof(uint64_t)))
++          return gpu_fail_alloc(f->ledger, err, "GPU memory refused (drafter contextual band shortlist)");
++      }
++      else
++        f->df_band_tiles = 0u;
 +      f->df_shortlist_on = true;
 +    }
 +  }
@@ -8596,7 +8773,7 @@ index 939accf9..05298763 100644
  
    /* Post-attention norm (1e-8) + residual add + Pre-FFN norm (1e-5) */
 diff --git a/src/mg/hip_mg_make.c b/src/mg/hip_mg_make.c
-index 4db42665..c1609bc8 100644
+index 4db42665..4fde5219 100644
 --- a/src/mg/hip_mg_make.c
 +++ b/src/mg/hip_mg_make.c
 @@ -1,8 +1,12 @@
@@ -9179,7 +9356,25 @@ index 4db42665..c1609bc8 100644
    if (f->ad.dev_rows)
      h = fnv_u64(f->ad.identity, h);
    return h;
-@@ -288,15 +836,16 @@ void mg_forward_destroy(MgForward *f)
+@@ -246,8 +794,15 @@ static void print_profile(const MgForward *f)
+     fprintf(stderr, "  dflash seed:  %llu, avg %.3f ms\n", (unsigned long long)f->pf.seed_calls,
+             1e3 * f->pf.seed_wall_s / (double)f->pf.seed_calls);
+   if (f->pf.draft_calls)
+-    fprintf(stderr, "  dflash draft: %llu, avg %.3f ms\n", (unsigned long long)f->pf.draft_calls,
+-            1e3 * f->pf.draft_wall_s / (double)f->pf.draft_calls);
++  {
++    if (f->df_total_tiles > 0u)
++      fprintf(stderr, "  dflash draft: %llu, avg %.3f ms, avg_tiles %.0f/%u\n",
++              (unsigned long long)f->pf.draft_calls, 1e3 * f->pf.draft_wall_s / (double)f->pf.draft_calls,
++              (double)f->pf.draft_tiles_sum / (double)f->pf.draft_calls, f->df_total_tiles);
++    else
++      fprintf(stderr, "  dflash draft: %llu, avg %.3f ms\n", (unsigned long long)f->pf.draft_calls,
++              1e3 * f->pf.draft_wall_s / (double)f->pf.draft_calls);
++  }
+   if (f->pf.on < 2)
+     return;
+   static const char *const names[MG_PARTS] = {"embed+norm", "attn qkvg", "qk rope+kv", "attention",
+@@ -288,15 +843,16 @@ void mg_forward_destroy(MgForward *f)
    osmos_adapter_gpu_free(&f->ad, f->ledger);
    kv_pool_destroy(f->kv_pool);
    gpu_bufs_free(&f->bufs);
@@ -9199,7 +9394,7 @@ index 4db42665..c1609bc8 100644
    if (o->int4 && o->no_w4a8)
      return osmos_fail(err, "mg: both int4 and no_w4a8 given"), NULL;
    if (o->kv_type != MG_KV_Q4_1 && o->kv_type != MG_KV_Q8_0 && o->kv_type != MG_KV_F16)
-@@ -336,7 +885,18 @@ MgForward *mg_forward_create(const MgWeights *w, const MgOptions *o, char err[OS
+@@ -336,7 +892,18 @@ MgForward *mg_forward_create(const MgWeights *w, const MgOptions *o, char err[OS
    bool ok = mg_df_validate(f, o->dflash, o->dflash_window, &df_gw, &df_scratch, err);
    ok = ok && (hipStreamCreate((hipStream_t *)&f->st) == hipSuccess || osmos_fail(err, "mg: stream not created"));
    ok = ok && ((f->wait_ev = gpu_event_create()) != NULL || osmos_fail(err, "mg: wait event not created"));
@@ -9219,7 +9414,7 @@ index 4db42665..c1609bc8 100644
    {
      const Gguf *m = w->model;
      const size_t nt = m->n_tensors ? m->n_tensors : 1;
-@@ -364,8 +924,8 @@ MgForward *mg_forward_create(const MgWeights *w, const MgOptions *o, char err[OS
+@@ -364,8 +931,8 @@ MgForward *mg_forward_create(const MgWeights *w, const MgOptions *o, char err[OS
                                 &f->dq_m, &f->dq_stats, err);
      }
      free(dq_want), free(w4_want);
@@ -9243,7 +9438,7 @@ index a1db4327..6e9ca1b8 100644
  
  bool mg_mat_fq4_or_fb(MgForward *f, const GgufTensor *t, uint32_t rows, uint32_t cols, const float *x,
 diff --git a/src/mg/hip_mg_seq.c b/src/mg/hip_mg_seq.c
-index b1914f58..40c92e1d 100644
+index b1914f58..c33c80c4 100644
 --- a/src/mg/hip_mg_seq.c
 +++ b/src/mg/hip_mg_seq.c
 @@ -1,5 +1,6 @@
@@ -9253,7 +9448,7 @@ index b1914f58..40c92e1d 100644
  
  #include "mg_impl.h"
  #include "osmos/err.h"
-@@ -15,6 +16,22 @@ bool mg_drain_if_busy(MgForward *f)
+@@ -15,6 +16,26 @@ bool mg_drain_if_busy(MgForward *f)
    return true;
  }
  
@@ -9270,13 +9465,17 @@ index b1914f58..40c92e1d 100644
 +  const uint32_t spec_lo = f->df_shortlist_special_lo > base_n ? f->df_shortlist_special_lo : base_n;
 +  for (uint32_t t = spec_lo; t < f->df_total_tiles; t++)
 +    s->shortlist_bits[t >> 6] |= 1ull << (t & 63u), s->shortlist_count++;
++  if (s->ctx_bits)
++    memset(s->ctx_bits, 0, (size_t)s->shortlist_words * sizeof(uint64_t));
++  s->has_ctx = false;
 +  s->shortlist_gen++;
++  s->ctx_gen++;
 +}
 +
  MgSeq *mg_seq_create(MgForward *f, char err[OSMOS_ERR])
  {
    osmos_clear(err);
-@@ -47,6 +64,15 @@ MgSeq *mg_seq_create(MgForward *f, char err[OSMOS_ERR])
+@@ -47,6 +68,16 @@ MgSeq *mg_seq_create(MgForward *f, char err[OSMOS_ERR])
    }
    if (ok && f->df)
      ok = df_rings_alloc(&s->bufs, f->ledger, &f->df->geo, f->df_ring, s->dk, s->dv);
@@ -9284,7 +9483,8 @@ index b1914f58..40c92e1d 100644
 +  {
 +    s->shortlist_words = (f->df_total_tiles + 63u) / 64u;
 +    s->shortlist_bits = calloc(s->shortlist_words, sizeof(uint64_t));
-+    if (!s->shortlist_bits)
++    s->ctx_bits = calloc(s->shortlist_words, sizeof(uint64_t));
++    if (!s->shortlist_bits || !s->ctx_bits)
 +      ok = false;
 +    else
 +      mg_seq_shortlist_init(s);
@@ -9292,7 +9492,7 @@ index b1914f58..40c92e1d 100644
    if (!ok)
      return mg_seq_destroy(s), gpu_fail_alloc(f->ledger, err, "GPU memory refused (sequence state)"), NULL;
    return s;
-@@ -59,9 +85,12 @@ void mg_seq_destroy(MgSeq *s)
+@@ -59,9 +90,13 @@ void mg_seq_destroy(MgSeq *s)
    if (s->f)
    {
      (void)mg_drain_if_busy(s->f);
@@ -9302,10 +9502,11 @@ index b1914f58..40c92e1d 100644
        kv_seq_pages_free(s->f->kv_pool, &s->kv, s->f->ledger);
    }
 +  free(s->shortlist_bits);
++  free(s->ctx_bits);
    gpu_bufs_free(&s->bufs);
    free(s);
  }
-@@ -94,6 +123,9 @@ bool mg_seq_rollback(MgSeq *s, uint32_t n)
+@@ -94,6 +129,9 @@ bool mg_seq_rollback(MgSeq *s, uint32_t n)
    if (!mg_drain_if_busy(s->f))
      return s->broken = true, false;
    s->pos -= (int32_t)n, s->back -= n;
@@ -9315,7 +9516,7 @@ index b1914f58..40c92e1d 100644
    if (s->f->kv_pool)
      kv_pool_trim(s->f->kv_pool, &s->kv, (uint64_t)s->pos);
    if (s->f->df)
-@@ -101,6 +133,66 @@ bool mg_seq_rollback(MgSeq *s, uint32_t n)
+@@ -101,6 +139,66 @@ bool mg_seq_rollback(MgSeq *s, uint32_t n)
    return true;
  }
  
@@ -9382,7 +9583,7 @@ index b1914f58..40c92e1d 100644
  void mg_seq_fail(MgSeq *s)
  {
    if (s)
-@@ -117,8 +209,10 @@ bool mg_seq_reset(MgSeq *s, char err[OSMOS_ERR])
+@@ -117,8 +215,10 @@ bool mg_seq_reset(MgSeq *s, char err[OSMOS_ERR])
    if (s->f->kv_pool)
      kv_pool_release(s->f->kv_pool, &s->kv);
    s->pos = 0, s->back = 0, s->prompt_end = 0, s->broken = false;
@@ -9412,10 +9613,17 @@ index b7368e69..745b10bb 100644
  
  static StateSeqOps mg_s_ops(const MgSeq *s)
 diff --git a/src/mg/hip_mg_step.c b/src/mg/hip_mg_step.c
-index 669a5794..303d9e6d 100644
+index 669a5794..1c706bdc 100644
 --- a/src/mg/hip_mg_step.c
 +++ b/src/mg/hip_mg_step.c
-@@ -27,8 +27,10 @@ void mg_forward_probe(MgForward *f, OsmosProbe fn, void *arg)
+@@ -1,5 +1,6 @@
+ /* Muse-Glimmer-1.5 forward step: embedding + optional vision spans + weightless embd_norm + 52 layers +
+    output norm + head projection + logit_scale + tanh softcap + kept logits / greedy view */
++#include <limits.h>
+ #include <string.h>
+ 
+ #include <hip/hip_runtime_api.h>
+@@ -27,8 +28,10 @@ void mg_forward_probe(MgForward *f, OsmosProbe fn, void *arg)
  static bool embed_and_norm0(MgForward *f, uint32_t n, const int32_t *tok_dev, const MgSpan *spans, uint32_t n_spans)
  {
    const MgGeometry *g = &f->w->geo;
@@ -9428,7 +9636,7 @@ index 669a5794..303d9e6d 100644
        !mg_adapt(f, OSMOS_SITE_EMBED, -1, f->xn, n)) /* (before image rows: edits token embeddings alone) */
      return false;
    for (uint32_t i = 0; i < n_spans; i++)
-@@ -80,7 +82,7 @@ static bool embed_and_norm0(MgForward *f, uint32_t n, const int32_t *tok_dev, co
+@@ -80,7 +83,7 @@ static bool embed_and_norm0(MgForward *f, uint32_t n, const int32_t *tok_dev, co
  }
  
  static bool launches(MgForward *f, const MgRun *run, uint32_t runs, uint32_t n, uint32_t kept, const MgSpan *spans,
@@ -9437,7 +9645,7 @@ index 669a5794..303d9e6d 100644
  {
    const MgGeometry *g = &f->w->geo;
    const uint32_t D = (uint32_t)g->n_embd, V = (uint32_t)g->n_vocab;
-@@ -91,7 +93,8 @@ static bool launches(MgForward *f, const MgRun *run, uint32_t runs, uint32_t n,
+@@ -91,7 +94,8 @@ static bool launches(MgForward *f, const MgRun *run, uint32_t runs, uint32_t n,
    const uint32_t out_type = mg_type(f, ot);
    const void *out_fq = mg_fq4(f, ot);
    const uint32_t v16 = V & ~15u, rem = V - v16;
@@ -9447,7 +9655,7 @@ index 669a5794..303d9e6d 100644
    const bool head_x16 = !f->probe && head_mm && kept <= f->x16_rows;
    const bool fuse_out = kept == n && !f->probe && !f->tap && g->n_layers > 0;
    const uint64_t T = f->df ? (uint64_t)f->df->geo.n_taps * D : 0;
-@@ -99,7 +102,7 @@ static bool launches(MgForward *f, const MgRun *run, uint32_t runs, uint32_t n,
+@@ -99,7 +103,7 @@ static bool launches(MgForward *f, const MgRun *run, uint32_t runs, uint32_t n,
    for (int l = 0; ok && l < g->n_layers; l++)
    {
      bool tap_done = false;
@@ -9456,7 +9664,7 @@ index 669a5794..303d9e6d 100644
      if (ok && f->df && f->tap_of[l] >= 0 && !tap_done)
        ok = hipMemcpy2DAsync(f->taps + (uint64_t)f->tap_of[l] * D, T * MG_F, f->h, (uint64_t)D * MG_F,
                              (uint64_t)D * MG_F, n, hipMemcpyDeviceToDevice, (hipStream_t)f->st) == hipSuccess;
-@@ -130,7 +133,7 @@ static bool launches(MgForward *f, const MgRun *run, uint32_t runs, uint32_t n,
+@@ -130,7 +134,7 @@ static bool launches(MgForward *f, const MgRun *run, uint32_t runs, uint32_t n,
        ok = ok && mg_seen(f, "head_x", -1, f->xf, (uint64_t)kept * D, false);
      }
      if (ok && out_fq)
@@ -9465,7 +9673,7 @@ index 669a5794..303d9e6d 100644
      else if (ok && head_mm)
      {
        const uint8_t *ow = mg_dev(f, ot);
-@@ -138,12 +141,12 @@ static bool launches(MgForward *f, const MgRun *run, uint32_t runs, uint32_t n,
+@@ -138,12 +142,12 @@ static bool launches(MgForward *f, const MgRun *run, uint32_t runs, uint32_t n,
                       : mm_tokens(out_type, ow, v16, f->logits, V, NULL, 0, NULL, 0, D, head_in, D, kept, f->x16,
                                   f->overflow, false, f->st)) &&
             (!rem || mv_strided(out_type, ow + (uint64_t)v16 * (gpu_tensor_bytes_dq(ot, out_type) / V), rem, D, head_in,
@@ -9482,7 +9690,7 @@ index 669a5794..303d9e6d 100644
    }
    return ok && mg_part(f, 7, &t);
  }
-@@ -189,7 +192,7 @@ static bool mg_ctrl_sync(const MgForward *f)
+@@ -189,7 +193,7 @@ static bool mg_ctrl_sync(const MgForward *f)
  }
  #endif
  static bool step_impl(MgForward *f, MgSeq *const *seqs, const uint32_t *lens, uint32_t runs, const int32_t *tokens,
@@ -9491,7 +9699,7 @@ index 669a5794..303d9e6d 100644
  {
    osmos_clear(err);
    if (!f)
-@@ -249,8 +252,8 @@ static bool step_impl(MgForward *f, MgSeq *const *seqs, const uint32_t *lens, ui
+@@ -249,8 +253,8 @@ static bool step_impl(MgForward *f, MgSeq *const *seqs, const uint32_t *lens, ui
    const uint32_t swa_ch = !g->n_swa ? 0u : (swa_need <= 8u ? 8u : (swa_need <= 18u ? 18u : ((swa_need + 3u) & ~3u)));
    const uint32_t glob_ch = !g->n_global ? 0u : ((glob_need + 7u) & ~7u);
    const uint64_t cap_ch = (f->attn_scratch_bytes / sizeof(float)) / ((uint64_t)g->n_heads * 130ull);
@@ -9502,7 +9710,7 @@ index 669a5794..303d9e6d 100644
                           (!g->n_global || f->kv_type != MG_KV_Q8_0) &&
                           (!g->n_swa || (uint64_t)n * swa_ch <= cap_ch) &&
                           (!g->n_global || (uint64_t)n * glob_ch <= cap_ch);
-@@ -335,7 +338,7 @@ static bool step_impl(MgForward *f, MgSeq *const *seqs, const uint32_t *lens, ui
+@@ -335,7 +339,7 @@ static bool step_impl(MgForward *f, MgSeq *const *seqs, const uint32_t *lens, ui
        {
          if (hipStreamBeginCapture((hipStream_t)f->st, hipStreamCaptureModeThreadLocal) == hipSuccess)
          {
@@ -9511,16 +9719,48 @@ index 669a5794..303d9e6d 100644
            hipGraph_t gr = NULL;
            const hipError_t eend = hipStreamEndCapture((hipStream_t)f->st, &gr);
            hipGraphExec_t ge = NULL;
-@@ -365,7 +368,7 @@ static bool step_impl(MgForward *f, MgSeq *const *seqs, const uint32_t *lens, ui
+@@ -365,7 +369,39 @@ static bool step_impl(MgForward *f, MgSeq *const *seqs, const uint32_t *lens, ui
    }
  #endif
    if (!graphed)
 -    ok = ok && launches(f, run, runs, n, kept, spans, n_spans, NULL);
 +    ok = ok && launches(f, run, runs, n, kept, spans, n_spans, NULL, tree);
++  uint32_t band_lcnt[MG_MAX_RUNS] = {0};
++  if (ok && !f->probe && f->df_shortlist_on && f->df_band_tiles > 0u && kept > 0u && f->df_ctx_bits &&
++      f->df_tile_max && f->df_band_gmax && mg_fq4(f, f->w->output))
++  {
++    const uint32_t V = (uint32_t)f->w->geo.n_vocab;
++    const uint32_t words = (f->df_total_tiles + 63u) / 64u;
++    for (uint32_t r = 0; ok && r < runs; r++)
++    {
++      int32_t rmin = INT32_MAX, rmax = -1;
++      for (uint32_t t = 0; t < run[r].len; t++)
++      {
++        const int32_t sl = f->slot[run[r].off + t];
++        if (sl >= 0)
++        {
++          if (sl < rmin)
++            rmin = sl;
++          if (sl > rmax)
++            rmax = sl;
++        }
++      }
++      if (rmax >= rmin && rmin >= 0)
++      {
++        const uint32_t cnt = (uint32_t)(rmax - rmin + 1);
++        const uint32_t scan_n = cnt <= 32u ? cnt : 1u;
++        const uint32_t scan_r0 = (uint32_t)rmin + cnt - scan_n;
++        band_lcnt[r] = cnt;
++        ok = fq4_logits_band_tiles(f->logits, V, scan_r0, scan_n, f->df_shortlist_base_tiles,
++                                   f->df_shortlist_special_lo, f->df_band_tiles, f->df_band_delta, f->df_tile_max,
++                                   f->df_band_gmax, f->df_ctx_bits + (uint64_t)r * words, words, f->st);
++      }
++    }
++  }
    const bool drained = gpu_stream_wait(f->wait_ev, f->st, n <= MG_SPIN_WAIT_TOKENS);
    if (drained)
      f->st_busy = false;
-@@ -406,8 +409,17 @@ static bool step_impl(MgForward *f, MgSeq *const *seqs, const uint32_t *lens, ui
+@@ -406,8 +442,24 @@ static bool step_impl(MgForward *f, MgSeq *const *seqs, const uint32_t *lens, ui
    {
      MgSeq *s = run[r].s;
      s->step_pos0 = s->pos, s->step_t0 = run[r].off, s->step_n = run[r].len, s->step_id = f->steps;
@@ -9534,11 +9774,18 @@ index 669a5794..303d9e6d 100644
 +      else
 +        for (uint32_t t = 0; t < run[r].len; t++)
 +          mg_seq_shortlist_add(s, tokens[run[r].off + t]);
++      if (band_lcnt[r] > 0u && s->ctx_bits && f->df_pin_ctx_bits)
++      {
++        memcpy(s->ctx_bits, f->df_pin_ctx_bits + (uint64_t)r * s->shortlist_words,
++               (size_t)s->shortlist_words * sizeof(uint64_t));
++        s->has_ctx = true;
++        s->ctx_gen++;
++      }
 +    }
    }
    return true;
  }
-@@ -415,13 +427,44 @@ static bool step_impl(MgForward *f, MgSeq *const *seqs, const uint32_t *lens, ui
+@@ -415,13 +467,44 @@ static bool step_impl(MgForward *f, MgSeq *const *seqs, const uint32_t *lens, ui
  bool mg_step_runs(MgForward *f, MgSeq *const *seqs, const uint32_t *lens, uint32_t runs, const int32_t *tokens,
                    char err[OSMOS_ERR])
  {
@@ -9585,7 +9832,7 @@ index 669a5794..303d9e6d 100644
  }
  
  bool mg_step(MgForward *f, MgSeq *s, const int32_t *tokens, uint32_t n, uint32_t rows, char err[OSMOS_ERR])
-@@ -438,7 +481,7 @@ bool mg_step(MgForward *f, MgSeq *s, const int32_t *tokens, uint32_t n, uint32_t
+@@ -438,7 +521,7 @@ bool mg_step(MgForward *f, MgSeq *s, const int32_t *tokens, uint32_t n, uint32_t
    const uint32_t V = (uint32_t)f->w->geo.n_vocab;
    if (!kept_ensure_pin_logits(&f->bufs, f->ledger, &f->pin_logits, &f->fixed_bytes, f->logit_rows, V, err))
      return false;
@@ -9595,7 +9842,7 @@ index 669a5794..303d9e6d 100644
    return kept_copy_host_logits(f->pin_logits, f->logits, rows, V, err);
  }
 diff --git a/src/mg/mg_impl.h b/src/mg/mg_impl.h
-index f361fb2c..acb123ab 100644
+index f361fb2c..822d1ffc 100644
 --- a/src/mg/mg_impl.h
 +++ b/src/mg/mg_impl.h
 @@ -157,7 +157,10 @@ struct MgForward
@@ -9610,35 +9857,48 @@ index f361fb2c..acb123ab 100644
    bool *df_in_joint;
    void *df_joints[2 * Q4X_DFLASH_MAX_LAYERS];
    bool df_all_mm;
-@@ -172,6 +175,13 @@ struct MgForward
+@@ -172,11 +175,23 @@ struct MgForward
    uint64_t df_gen;
    uint64_t steps;
    DfBuf d;
-+  /* Dynamic session-aware draft lm_head tile shortlist (0-ULP target parity) */
++  /* Dynamic session-aware + contextual band draft lm_head tile shortlist (0-ULP target parity) */
 +  uint32_t *df_tile_ids, *df_pin_tile_ids;
 +  uint32_t df_total_tiles, df_shortlist_base_tiles, df_shortlist_special_lo;
++  uint32_t df_band_tiles;
++  float df_band_delta;
++  float *df_tile_max;
++  uint32_t *df_band_gmax;
++  uint64_t *df_ctx_bits, *df_pin_ctx_bits;
 +  bool df_shortlist_on;
 +  const MgSeq *df_tile_seq;
-+  uint64_t df_tile_gen;
++  uint64_t df_tile_gen, df_tile_ctx_gen;
 +  uint32_t df_tile_n;
  
    struct
    {
-@@ -202,8 +212,13 @@ struct MgSeq
+     int on;
+-    uint64_t dec_steps, read_steps, seed_calls, draft_calls;
++    uint64_t dec_steps, read_steps, seed_calls, draft_calls, draft_tiles_sum;
+     double dec_wall_s, read_wall_s, seed_wall_s, draft_wall_s;
+     double part_s[MG_PARTS];
+   } pf;
+@@ -202,8 +217,15 @@ struct MgSeq
    int32_t step_pos0;
    uint32_t step_n, step_t0;
    uint64_t step_id;
 +  bool step_is_tree;
    float *dk[Q4X_DFLASH_MAX_LAYERS], *dv[Q4X_DFLASH_MAX_LAYERS];
    DfCursor df;
-+  /* Per-sequence active FQ4 tile bitset for dynamic draft lm_head shortlist */
++  /* Per-sequence active FQ4 tile bitset for dynamic + contextual band draft lm_head shortlist */
 +  uint64_t *shortlist_bits;
++  uint64_t *ctx_bits;
++  bool has_ctx;
 +  uint32_t shortlist_words, shortlist_count;
-+  uint64_t shortlist_gen;
++  uint64_t shortlist_gen, ctx_gen;
  };
  
  typedef struct MgRun
-@@ -274,6 +289,10 @@ static inline bool mg_part(MgForward *f, int k, double *t)
+@@ -274,6 +296,10 @@ static inline bool mg_part(MgForward *f, int k, double *t)
    return ok;
  }
  
@@ -9649,7 +9909,7 @@ index f361fb2c..acb123ab 100644
  /* hip_mg_bufs.c */
  bool mg_alloc(GpuBufs *b, void *p, uint64_t bytes);
  bool mg_pinned(GpuBufs *b, void *p, uint64_t bytes);
-@@ -297,10 +316,27 @@ bool mg_adapt(MgForward *f, OsmosAdapterSite site, int layer, float *y, uint32_t
+@@ -297,10 +323,27 @@ bool mg_adapt(MgForward *f, OsmosAdapterSite site, int layer, float *y, uint32_t
  
  /* hip_mg_layer.c */
  bool mg_layer(MgForward *f, const MgRun *run, uint32_t runs, uint32_t n, int l, bool fuse_out, bool head_x16,
@@ -12953,7 +13213,7 @@ index bc646c31..3fe8948e 100644
      return NULL;
    Mmproj *m = calloc(1, sizeof *m);
 diff --git a/tests/gpu/test_fq4_gpu.hip b/tests/gpu/test_fq4_gpu.hip
-index bd110a4e..c8b341fe 100644
+index bd110a4e..92f8db12 100644
 --- a/tests/gpu/test_fq4_gpu.hip
 +++ b/tests/gpu/test_fq4_gpu.hip
 @@ -17,6 +17,8 @@ extern "C" {
@@ -13075,7 +13335,7 @@ index bd110a4e..c8b341fe 100644
  
    // 3) Fused Gate+Up+SwiGLU TMA-WS (part != NULL) + canary check
    std::vector<int8_t> qgot((size_t) CAP * R, (int8_t) 0x5A);
-@@ -825,6 +863,430 @@ static void test_fq4_tma_ws_large_prefill() {
+@@ -825,6 +863,499 @@ static void test_fq4_tma_ws_large_prefill() {
          hipFree(dosx2) == hipSuccess && hipFree(doxs2) == hipSuccess && hipFree(dpart) == hipSuccess);
  }
  
@@ -13503,10 +13763,79 @@ index bd110a4e..c8b341fe 100644
 +        hipFree(dsx2) == hipSuccess && hipFree(dxs2) == hipSuccess);
 +}
 +
++static void test_fq4_logits_band_tiles() {
++  std::printf("  testing fq4_logits_band_tiles (band argmax + hot_delta, n=1/15, NaN/Inf & guards)...\n");
++  constexpr uint32_t V = 1024u;
++  constexpr uint32_t TILES = V / FQ4_TILE_ROWS;
++  constexpr uint32_t WORDS = (TILES + 63u) / 64u;
++  constexpr uint32_t ROWS = 16u;
++  std::vector<float> hlog(ROWS * V, -100.0f);
++  // Tile range [8, 56), band_tiles=16 -> bands [8,24), [24,40), [40,56)
++  // Row 5 has global max +20.0 in tile 10 (band 0), hot tile 27 (+7.5, delta 12.5 <= 14.0 -> marked!),
++  // cold tile 35 (-5.0, argmax of band 1? no, tile 27 is argmax of band 1), tile 44 (-1.0, argmax of band 2),
++  // tile 15 has NaN and +inf? Keep finite for argmax, test NaN ignored!
++  hlog[5u * V + 10u * 16u + 3u] = 20.0f;
++  hlog[5u * V + 10u * 16u + 4u] = std::numeric_limits<float>::quiet_NaN();
++  hlog[2u * V + 27u * 16u + 1u] = 7.5f;   // hot across row 2 (within 14 of 20)
++  hlog[4u * V + 31u * 16u + 0u] = 6.5f;   // hot across row 4 (within 14 of 20, NOT band argmax!)
++  hlog[1u * V + 44u * 16u + 9u] = -1.0f;  // argmax of band 2 (cold)
++  hlog[5u * V + 50u * 16u + 2u] = -2.0f;  // colder non-argmax in band 2
++  hlog[5u * V + 3u * 16u + 0u] = 15.0f;  // base-vocab logit outside [tile_lo, tile_hi): < global max 20.0, never marked
++
++  float *dlog = nullptr, *dtmax = nullptr;
++  uint32_t* dgmax = nullptr;
++  uint64_t* dbits = nullptr;
++  CHECK(hipMalloc(&dlog, hlog.size() * 4) == hipSuccess);
++  CHECK(hipMalloc(&dtmax, TILES * 4) == hipSuccess);
++  CHECK(hipMalloc(&dgmax, 4) == hipSuccess);
++  CHECK(hipMalloc(&dbits, WORDS * 8) == hipSuccess);
++  CHECK(hipMemcpy(dlog, hlog.data(), hlog.size() * 4, hipMemcpyHostToDevice) == hipSuccess);
++
++  // n_rows=15 (rows 1..15)
++  CHECK(fq4_logits_band_tiles(dlog, V, 1u, 15u, 8u, 56u, 16u, 14.0f, dtmax, dgmax, dbits, WORDS, nullptr));
++  uint64_t hbits = 0;
++  CHECK(hipMemcpy(&hbits, dbits, 8, hipMemcpyDeviceToHost) == hipSuccess);
++  auto bit = [&](uint32_t t) { return (hbits >> t) & 1ull; };
++  CHECK(bit(10) == 1 && bit(27) == 1 && bit(31) == 1 && bit(44) == 1);
++  CHECK(bit(50) == 0 && bit(3) == 0 && bit(35) == 0);
++
++  // Case B: peak logit inside base vocab [0, tile_lo) sets gmax=30.0 (thresh=16.0), so tile 31 (+6.5) is NOT hot
++  hlog[5u * V + 3u * 16u + 0u] = 30.0f;
++  CHECK(hipMemcpy(dlog, hlog.data(), hlog.size() * 4, hipMemcpyHostToDevice) == hipSuccess);
++  CHECK(fq4_logits_band_tiles(dlog, V, 1u, 15u, 8u, 56u, 16u, 14.0f, dtmax, dgmax, dbits, WORDS, nullptr));
++  CHECK(hipMemcpy(&hbits, dbits, 8, hipMemcpyDeviceToHost) == hipSuccess);
++  CHECK(bit(10) == 1 && bit(27) == 1 && bit(44) == 1);
++  CHECK(bit(3) == 0 && bit(31) == 0 && bit(35) == 0 && bit(50) == 0);
++  hlog[5u * V + 3u * 16u + 0u] = 15.0f;
++  CHECK(hipMemcpy(dlog, hlog.data(), hlog.size() * 4, hipMemcpyHostToDevice) == hipSuccess);
++
++  // n_rows=1 (row 5 only): tile 27 (-100) and tile 31 (-100) no longer hot; band 1/2 argmax picks lowest tile 24, 40
++  CHECK(fq4_logits_band_tiles(dlog, V, 5u, 1u, 8u, 56u, 16u, 14.0f, dtmax, dgmax, dbits, WORDS, nullptr));
++  CHECK(hipMemcpy(&hbits, dbits, 8, hipMemcpyDeviceToHost) == hipSuccess);
++  CHECK(bit(10) == 1 && bit(50) == 1 && bit(44) == 0 && bit(31) == 0 && bit(27) == 0 && bit(24) == 1);
++
++  // Validation guards
++  CHECK(!fq4_logits_band_tiles(nullptr, V, 0u, 1u, 8u, 56u, 16u, 14.0f, dtmax, dgmax, dbits, WORDS, nullptr));
++  CHECK(!fq4_logits_band_tiles(dlog, V + 1u, 0u, 1u, 8u, 56u, 16u, 14.0f, dtmax, dgmax, dbits, WORDS, nullptr));
++  CHECK(!fq4_logits_band_tiles(dlog, V, 0u, 1u, 56u, 56u, 16u, 14.0f, dtmax, dgmax, dbits, WORDS, nullptr));
++  CHECK(!fq4_logits_band_tiles(dlog, V, 0u, 1u, 8u, 56u, 0u, 14.0f, dtmax, dgmax, dbits, WORDS, nullptr));
++  CHECK(!fq4_logits_band_tiles(dlog, V, 0u, 1u, 8u, 56u, 16u, -1.0f, dtmax, dgmax, dbits, WORDS, nullptr));
++
++  // All-NaN slice leaves out_bits == 0 cleanly
++  std::vector<float> hnan(V, std::numeric_limits<float>::quiet_NaN());
++  CHECK(hipMemcpy(dlog, hnan.data(), hnan.size() * 4, hipMemcpyHostToDevice) == hipSuccess);
++  CHECK(fq4_logits_band_tiles(dlog, V, 0u, 1u, 8u, 56u, 16u, 14.0f, dtmax, dgmax, dbits, WORDS, nullptr));
++  CHECK(hipMemcpy(&hbits, dbits, 8, hipMemcpyDeviceToHost) == hipSuccess);
++  CHECK(hbits == 0ull);
++
++  CHECK(hipFree(dlog) == hipSuccess && hipFree(dtmax) == hipSuccess && hipFree(dgmax) == hipSuccess &&
++        hipFree(dbits) == hipSuccess);
++}
++
  int main() {
    std::printf("[test_fq4_gpu] start\n");
    int devices = 0;
-@@ -835,6 +1297,11 @@ int main() {
+@@ -835,6 +1366,12 @@ int main() {
    test_q4_1();
    test_fq4_w4a8_invariance();
    test_fq4_tma_ws_large_prefill();
@@ -13515,6 +13844,7 @@ index bd110a4e..c8b341fe 100644
 +  test_meta_int4_repack_and_embed();
 +  test_dflash_select_samp();
 +  test_fq4_mat_tiles_and_conv_quant();
++  test_fq4_logits_band_tiles();
    test_mg_qk_rope_kv_fast();
    test_scale_softcap();
    test_nan_subnormal_and_guards();
@@ -14443,6 +14773,198 @@ index 74d709dc..df065bad 100644
    if (eo_opts.drafter) {
      CHECK(oseq_seed(s_fresh, 0, (int32_t) n_prompt, err));
      while (fresh_toks.size() < plain_toks.size()) {
+diff --git a/tests/gpu/test_q4x_dflash_ops_gpu.hip b/tests/gpu/test_q4x_dflash_ops_gpu.hip
+index af06e1f3..27bc155b 100644
+--- a/tests/gpu/test_q4x_dflash_ops_gpu.hip
++++ b/tests/gpu/test_q4x_dflash_ops_gpu.hip
+@@ -820,6 +820,179 @@ static void fused_qk_and_seed() {
+   std::printf("  fused_qk_and_seed: qk_rms_rope & k_rms_rope_ring_f16 match unfused bit for bit\n");
+ }
+ 
++static void tree_scores_parity() {
++  const uint32_t vocab = 64u, rows = 5u, k = 16u, rank = 256u;
++  const int32_t anchor0 = 7;
++  std::vector<float> val = rand_vec((size_t) rows * k);
++  std::vector<float> hp = rand_vec((size_t) rows * rank);
++  std::vector<int32_t> idx((size_t) rows * k);
++  for (uint32_t j = 0; j < rows; j++)
++    for (uint32_t c = 0; c < k; c++) idx[j * k + c] = (int32_t) ((j * 11u + c * 3u + 5u) % vocab);
++  idx[2u * k + 4u] = -1;            // OOB negative candidate
++  idx[3u * k + 7u] = (int32_t) vocab;  // OOB >= vocab candidate
++  val[1u * k + 9u] = NAN;           // NaN val -> -INFINITY
++
++  float *dv = dev_of(val), *dh = dev_of(hp), *dsc_out = nullptr, *dsc_cap_ref = nullptr;
++  int32_t *di = dev_of(idx), *d_anchor0 = dev_of(std::vector<int32_t>{anchor0}), *dpath = nullptr;
++  CHECK(hipMalloc(&dsc_out, (size_t) rows * k * k * 4) == hipSuccess);
++  CHECK(hipMalloc(&dsc_cap_ref, (size_t) rows * k * k * 4) == hipSuccess);
++  CHECK(hipMalloc(&dpath, (size_t) rows * 4) == hipSuccess);
++  double max_cap_rel = 0.0;
++
++  for (uint32_t cb : {(uint32_t) QTYPE_Q8_0, (uint32_t) QTYPE_BF16, (uint32_t) QTYPE_Q4_K}) {
++    const QTypeInfo* qi = qtype_info(cb);
++    const uint64_t rb = (uint64_t) (rank / qi->values) * qi->bytes;
++    std::vector<uint8_t> hp_raw((size_t) vocab * rb), hs_raw((size_t) vocab * rb);
++    std::vector<float> fpred((size_t) vocab * rank), fsucc((size_t) vocab * rank);
++    if (cb == QTYPE_Q8_0) {
++      std::vector<float> tmp;
++      for (uint32_t r = 0; r < vocab; r++) q8_row(&hp_raw[(size_t) r * rb], rank, tmp);
++      for (uint32_t r = 0; r < vocab; r++) q8_row(&hs_raw[(size_t) r * rb], rank, tmp);
++    } else if (cb == QTYPE_BF16) {
++      auto fill_bf16 = [&](std::vector<uint8_t>& buf) {
++        for (size_t i = 0; i < buf.size(); i += 2) {
++          const float f = rnd() * 0.25f;
++          uint32_t u;
++          std::memcpy(&u, &f, 4);
++          const uint16_t bf = (uint16_t) (u >> 16);
++          std::memcpy(&buf[i], &bf, 2);
++        }
++      };
++      fill_bf16(hp_raw), fill_bf16(hs_raw);
++    } else {
++      auto fill_q4k = [&](std::vector<uint8_t>& buf) {
++        for (size_t off = 0; off < buf.size(); off += QTYPE_Q4_K_BYTES) {
++          const _Float16 d = (_Float16) (0.04f + 0.04f * std::fabs(rnd()));
++          const _Float16 dmin = (_Float16) (0.02f + 0.03f * std::fabs(rnd()));
++          std::memcpy(&buf[off], &d, 2);
++          std::memcpy(&buf[off + 2], &dmin, 2);
++          for (size_t i = 4; i < QTYPE_Q4_K_BYTES; i++) {
++            seed = seed * 1664525u + 1013904223u;
++            buf[off + i] = (uint8_t) ((seed >> 16) & 0xFFu);
++          }
++        }
++      };
++      fill_q4k(hp_raw), fill_q4k(hs_raw);
++    }
++    uint8_t *dpd = dev_of(hp_raw), *dsc = dev_of(hs_raw);
++    if (cb == QTYPE_BF16) {
++      for (size_t i = 0; i < (size_t) vocab * rank; i++) {
++        uint16_t b0, b1;
++        std::memcpy(&b0, &hp_raw[i * 2], 2);
++        std::memcpy(&b1, &hs_raw[i * 2], 2);
++        uint32_t u0 = (uint32_t) b0 << 16, u1 = (uint32_t) b1 << 16;
++        std::memcpy(&fpred[i], &u0, 4);
++        std::memcpy(&fsucc[i], &u1, 4);
++      }
++    } else {
++      float *dfp = nullptr, *dfs = nullptr;
++      CHECK(hipMalloc(&dfp, (size_t) vocab * rank * 4) == hipSuccess &&
++            hipMalloc(&dfs, (size_t) vocab * rank * 4) == hipSuccess);
++      CHECK(quant_dequant(cb, dpd, (uint64_t) vocab * rank, dfp, nullptr) &&
++            quant_dequant(cb, dsc, (uint64_t) vocab * rank, dfs, nullptr));
++      fpred = host_of(dfp, (size_t) vocab * rank);
++      fsucc = host_of(dfs, (size_t) vocab * rank);
++      hipFree(dfp), hipFree(dfs);
++    }
++
++    std::vector<float> got0, gpu_cap;
++    for (float cap : {0.0f, 30.0f}) {
++      CHECK(q4x_df_tree_scores(dv, di, rows, k, dh, rank, cb, dpd, dsc, vocab, anchor0, cap, dsc_out, nullptr));
++      const std::vector<float> got = host_of(dsc_out, (size_t) rows * k * k);
++      if (cap == 0.0f) {
++        got0 = got;
++      } else {
++        std::vector<float> cap_in = got0;
++        for (float& x : cap_in)
++          if (!std::isfinite(x)) x = 0.0f;
++        CHECK(hipMemcpy(dsc_cap_ref, cap_in.data(), cap_in.size() * 4, hipMemcpyHostToDevice) == hipSuccess);
++        CHECK(ops_softcap(dsc_cap_ref, (uint64_t) rows * k * k, cap, nullptr));
++        gpu_cap = host_of(dsc_cap_ref, (size_t) rows * k * k);
++      }
++      for (uint32_t j = 0; j < rows; j++) {
++        const uint32_t pmax = j == 0u ? 1u : k;
++        for (uint32_t p = 0; p < pmax; p++) {
++          const int32_t prev = j == 0u ? anchor0 : idx[(size_t) (j - 1u) * k + p];
++          const bool prev_ok = prev >= 0 && (uint32_t) prev < vocab;
++          for (uint32_t c = 0; c < k; c++) {
++            const size_t slot = ((size_t) j * k + p) * k + c;
++            const int32_t cand = idx[(size_t) j * k + c];
++            const bool cand_ok = prev_ok && cand >= 0 && (uint32_t) cand < vocab;
++            float want = -INFINITY;
++            if (cand_ok) {
++              float s = 0.0f;
++              for (uint32_t i = 0; i < rank; i++) {
++                const float ph = fpred[(size_t) prev * rank + i] * hp[(size_t) j * rank + i];
++                s = s + ph * fsucc[(size_t) cand * rank + i];
++              }
++              float v = val[(size_t) j * k + c] + s;
++              if (cap > 0.0f) v = cap * tanhf(v / cap);
++              if (!std::isnan(v)) want = v;
++            }
++            const float g = got[slot];
++            uint32_t uw, ug;
++            std::memcpy(&uw, &want, 4);
++            std::memcpy(&ug, &g, 4);
++            if (cap == 0.0f) {
++              if (uw != ug)
++                std::fprintf(stderr, "cb=%u cap=%.1f j=%u p=%u c=%u want=%.9g (0x%08x) got=%.9g (0x%08x)\n", cb, cap,
++                             j, p, c, want, uw, g, ug);
++              CHECK(uw == ug);
++            } else if (!cand_ok || !std::isfinite(want)) {
++              if (uw != ug)
++                std::fprintf(stderr, "cb=%u cap=%.1f j=%u p=%u c=%u want=%.9g (0x%08x) got=%.9g (0x%08x)\n", cb, cap,
++                             j, p, c, want, uw, g, ug);
++              CHECK(uw == ug);
++            } else {
++              uint32_t u_gpu_cap;
++              std::memcpy(&u_gpu_cap, &gpu_cap[slot], 4);
++              if (ug != u_gpu_cap)
++                std::fprintf(stderr, "cb=%u cap=%.1f j=%u p=%u c=%u gpu_cap=%.9g (0x%08x) got=%.9g (0x%08x)\n", cb,
++                             cap, j, p, c, gpu_cap[slot], u_gpu_cap, g, ug);
++              CHECK(ug == u_gpu_cap);
++              const double rel = std::fabs((double) g - want) / (std::fabs((double) want) + 1e-6);
++              if (rel > max_cap_rel) max_cap_rel = rel;
++              CHECK(rel <= 2e-7);
++            }
++          }
++        }
++      }
++      // Greedy path reconstructed from tree_scores matches q4x_df_select_lanes_typed token for token
++      std::vector<int32_t> path_from_tree(rows, -1);
++      uint32_t cur_p = 0u;
++      bool alive = (anchor0 >= 0 && (uint32_t) anchor0 < vocab);
++      for (uint32_t j = 0; j < rows && alive; j++) {
++        float best = -INFINITY;
++        int32_t best_tok = -1;
++        uint32_t best_c = 0u;
++        for (uint32_t c = 0; c < k; c++) {
++          const float s = got[((size_t) j * k + cur_p) * k + c];
++          if (s > best) {
++            best = s;
++            best_c = c;
++            best_tok = idx[(size_t) j * k + c];
++          }
++        }
++        path_from_tree[j] = best_tok;
++        if (best_tok < 0 || (uint32_t) best_tok >= vocab)
++          alive = false;
++        else
++          cur_p = best_c;
++      }
++      CHECK(q4x_df_select_lanes_typed(dv, di, 1u, rows, k, dh, rank, cb, dpd, dsc, vocab, d_anchor0, cap, dpath,
++                                      nullptr));
++      const std::vector<int32_t> path_sel = host_of(dpath, rows);
++      CHECK(path_from_tree == path_sel);
++    }
++    hipFree(dpd), hipFree(dsc);
++  }
++  hipFree(dv), hipFree(dh), hipFree(di), hipFree(dsc_out), hipFree(dsc_cap_ref), hipFree(d_anchor0), hipFree(dpath);
++  std::printf(
++      "  tree_scores: 512T coalesced Q8_0/BF16/Q4_K 0-ULP (cap=0), 0-ULP vs ops_softcap (cap=30, host rel %.2e),"
++      " greedy path == select_lanes_typed\n",
++      max_cap_rel);
++}
++
+ int main() {
+   std::setvbuf(stdout, nullptr, _IONBF, 0);
+   std::printf("[test_q4x_dflash_ops_gpu] start\n");
+@@ -834,6 +1007,7 @@ int main() {
+   topk();
+   softcap();
+   select();
++  tree_scores_parity();
+   markov_pick();
+   fused_qk_and_seed();
+   std::printf("[test_q4x_dflash_ops_gpu] ok\n");
 diff --git a/tests/gpu/test_quant_gpu.hip b/tests/gpu/test_quant_gpu.hip
 index f1df8ed1..6a45155d 100644
 --- a/tests/gpu/test_quant_gpu.hip

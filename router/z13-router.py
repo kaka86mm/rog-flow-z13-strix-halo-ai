@@ -103,11 +103,11 @@ _ENV_FILE_VALUES = _read_env_file(ENV_FILE)
 
 def _env_get(key: str, default: str) -> str:
     val = os.environ.get(key)
-    if val is not None and val != "":
-        return val
+    if val is not None and val.strip() != "":
+        return val.strip()
     fval = _ENV_FILE_VALUES.get(key)
-    if fval is not None and fval != "":
-        return fval
+    if fval is not None and fval.strip() != "":
+        return fval.strip()
     return default
 
 
@@ -381,7 +381,7 @@ class RuntimeConfig:
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
                 fh.write(content)
             try:
-                os.chmod(tmp_path, 0o644)
+                os.chmod(tmp_path, 0o600)
             except OSError:
                 pass
             os.replace(tmp_path, ENV_FILE)
@@ -747,6 +747,63 @@ def _percentile(values: list[float], pct: float) -> float:
     s = sorted(values)
     idx = min(len(s) - 1, max(0, int(round((pct / 100.0) * (len(s) - 1)))))
     return round(s[idx], 1)
+
+
+def _normalize_messages_for_backend(
+    messages: list[dict[str, Any]], map_developer_to_system: bool
+) -> tuple[list[dict[str, Any]], bool]:
+    norm_msgs: list[dict[str, Any]] = []
+    changed_msgs = False
+    for m in messages:
+        if not isinstance(m, dict):
+            norm_msgs.append(m)
+            continue
+        nm = m
+        if map_developer_to_system and str(m.get("role", "")).lower() == "developer":
+            nm = dict(nm)
+            nm["role"] = "system"
+            changed_msgs = True
+        content_val = nm.get("content")
+        if isinstance(content_val, list):
+            new_parts: list[Any] = []
+            parts_changed = False
+            for item in content_val:
+                if not isinstance(item, dict):
+                    new_parts.append(item)
+                    continue
+                itype = item.get("type", "")
+                if itype in ("input_text", "output_text"):
+                    new_parts.append({"type": "text", "text": str(item.get("text", ""))})
+                    parts_changed = True
+                elif itype in ("input_image", "image") or (not itype and ("image_url" in item or "image" in item)):
+                    raw_u: Any = None
+                    for k in ("image_url", "image", "url"):
+                        v = item.get(k)
+                        if v is not None:
+                            raw_u = v
+                            break
+                    if isinstance(raw_u, dict):
+                        uval = raw_u.get("url")
+                        url_str = "" if uval is None else str(uval)
+                        img_payload: dict[str, Any] = {"url": url_str}
+                        if raw_u.get("detail") is not None:
+                            img_payload["detail"] = raw_u["detail"]
+                    else:
+                        url_str = "" if raw_u is None else str(raw_u)
+                        img_payload = {"url": url_str}
+                        if item.get("detail") is not None:
+                            img_payload["detail"] = item["detail"]
+                    new_parts.append({"type": "image_url", "image_url": img_payload})
+                    parts_changed = True
+                else:
+                    new_parts.append(item)
+            if parts_changed:
+                if nm is m:
+                    nm = dict(nm)
+                nm["content"] = new_parts
+                changed_msgs = True
+        norm_msgs.append(nm)
+    return norm_msgs, changed_msgs
 
 
 def hash_messages_prefix(
@@ -1511,6 +1568,8 @@ class RouterHandler(BaseHTTPRequestHandler):
             return True, 200, ""
         if admin and not self._peer_is_loopback() and not self._admin_token_ok():
             return False, 403, "Remote admin access requires loopback or Z13_ADMIN_TOKEN"
+        if not LISTEN_IS_LOOPBACK and admin and self._admin_token_ok():
+            return True, 200, ""
         if LOCAL_HOST_RE.match(host):
             return True, 200, ""
         host_l = host.lower()
@@ -2118,57 +2177,7 @@ class RouterHandler(BaseHTTPRequestHandler):
                 fwd.pop("max_tokens", None)
 
             if isinstance(fwd.get("messages"), list):
-                norm_msgs: list[dict[str, Any]] = []
-                changed_msgs = False
-                for m in fwd["messages"]:
-                    if not isinstance(m, dict):
-                        norm_msgs.append(m)
-                        continue
-                    nm = m
-                    if str(m.get("role", "")).lower() == "developer":
-                        nm = dict(nm)
-                        nm["role"] = "system"
-                        changed_msgs = True
-                    content_val = nm.get("content")
-                    if isinstance(content_val, list):
-                        new_parts: list[Any] = []
-                        parts_changed = False
-                        for item in content_val:
-                            if not isinstance(item, dict):
-                                new_parts.append(item)
-                                continue
-                            itype = item.get("type", "")
-                            if itype in ("input_text", "output_text"):
-                                new_parts.append({"type": "text", "text": str(item.get("text", ""))})
-                                parts_changed = True
-                            elif itype in ("input_image", "image") or (not itype and ("image_url" in item or "image" in item)):
-                                raw_u: Any = None
-                                for k in ("image_url", "image", "url"):
-                                    v = item.get(k)
-                                    if v is not None:
-                                        raw_u = v
-                                        break
-                                if isinstance(raw_u, dict):
-                                    uval = raw_u.get("url")
-                                    url_str = "" if uval is None else str(uval)
-                                    img_payload: dict[str, Any] = {"url": url_str}
-                                    if raw_u.get("detail") is not None:
-                                        img_payload["detail"] = raw_u["detail"]
-                                else:
-                                    url_str = "" if raw_u is None else str(raw_u)
-                                    img_payload = {"url": url_str}
-                                    if item.get("detail") is not None:
-                                        img_payload["detail"] = item["detail"]
-                                new_parts.append({"type": "image_url", "image_url": img_payload})
-                                parts_changed = True
-                            else:
-                                new_parts.append(item)
-                        if parts_changed:
-                            if nm is m:
-                                nm = dict(nm)
-                            nm["content"] = new_parts
-                            changed_msgs = True
-                    norm_msgs.append(nm)
+                norm_msgs, changed_msgs = _normalize_messages_for_backend(fwd["messages"], map_developer_to_system=True)
                 if changed_msgs:
                     fwd["messages"] = norm_msgs
             # gufo v0.43 HTTP validator requires thinking to be an object and rejects reasoning_effort="off" (wants "none")
@@ -2198,6 +2207,10 @@ class RouterHandler(BaseHTTPRequestHandler):
             return f"{QWEN4_BASE}/v1/chat/completions", fwd, None, False, False
 
         fwd["model"] = MUSE_MODEL
+        if isinstance(fwd.get("messages"), list):
+            norm_m_msgs, changed_m = _normalize_messages_for_backend(fwd["messages"], map_developer_to_system=False)
+            if changed_m:
+                fwd["messages"] = norm_m_msgs
         eff_explicit = explicit_effort
         # Always sanitize Muse-incompatible fields (osmos-api validates kFields strictly and rejects with 400)
         th = fwd.pop("thinking", None)
@@ -2624,7 +2637,9 @@ class RouterHandler(BaseHTTPRequestHandler):
                         and not stream_has_tool_calls
                         and STATE.backend_alive("muse")
                     ):
-                        warm_msgs = list(messages) + [assistant_msg]
+                        warm_msgs, _ = _normalize_messages_for_backend(
+                            list(messages) + [assistant_msg], map_developer_to_system=False
+                        )
                         warm_chars = meta["total_chars"] + len(assistant_reply) + len(assistant_reasoning)
                         warm_tools = None if body.get("tool_choice") == "none" else req_tools
                         if cfg["warmup_min_chars"] <= warm_chars <= cfg["warmup_max_chars"]:

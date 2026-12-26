@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Strix Halo Command Center — Precision Adaptive Edition (v8.8.5)
+Strix Halo Command Center — Precision Adaptive Edition (v8.8.6)
 Unified Dashboard and System Tray Controller for ASUS ROG Flow Z13 (GZ302EA).
 Native z13ctl (asus-armoury) + gufo DFlash2 + libosmos Muse + Ops Maintenance +
 Auto System Light/Dark Theme + Live Bilingual (简体中文 / English) UI.
@@ -28,6 +28,7 @@ from PyQt6.QtWidgets import (
     QLineEdit,
     QMenu,
     QPushButton,
+    QScrollArea,
     QSizePolicy,
     QStackedWidget,
     QSystemTrayIcon,
@@ -78,7 +79,7 @@ def _load_version():
             return v
     except Exception:
         pass
-    return "8.8.5"
+    return "8.8.6"
 
 
 TRAY_ICON_SIZE = 24
@@ -965,7 +966,17 @@ class DashboardWindow(QWidget):
     def _build_ops_page(self):
         page = QWidget()
         page.setObjectName("page_wrap")
-        root = QVBoxLayout(page)
+        outer = QVBoxLayout(page)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        scroll = QScrollArea()
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+        body = QWidget()
+        body.setObjectName("page_wrap")
+        root = QVBoxLayout(body)
         root.setContentsMargins(14, 10, 14, 10)
         root.setSpacing(8)
 
@@ -1140,6 +1151,65 @@ class DashboardWindow(QWidget):
         self._ops_cards["jev"] = (jev_pill, jev_sub, jev_rst_btn)
         root.addWidget(c_jev)
 
+        # Optional Card 2b: MiniSkydive-Z13 Desktop Agent (:8790)
+        if self.ops.skydive.is_installed():
+            c_sky, v_sky = self._make_card(compact=True)
+            v_sky.setSpacing(6)
+            sh = QHBoxLayout()
+            sname = self._bind(QLabel(self._t("svc_skydive")), "svc_skydive")
+            sname.setObjectName("svc_name")
+            sh.addWidget(sname)
+            sky_pill = QLabel(self._t("st_checking"))
+            sky_pill.setObjectName("status_pill")
+            sky_pill.setFixedHeight(21)
+            sh.addWidget(sky_pill)
+            sky_sub = QLabel(f":{self.ops.skydive._port()} · silero · wayland")
+            sky_sub.setObjectName("svc_sub")
+            sky_sub.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            sh.addWidget(sky_sub, 1)
+            v_sky.addLayout(sh)
+
+            sb = QHBoxLayout()
+            sb.setSpacing(6)
+            sky_con_btn = self._bind(_icon_btn(self._t("btn_console"), "emerald_btn", "external", "emerald", height=25, mode=self._theme_mode), "btn_console")
+            sky_con_btn.clicked.connect(lambda: self.ops.skydive.open_console())
+            sky_log_btn = self._bind(_icon_btn(self._t("btn_logs"), "action_btn", "terminal", "muted", height=25, mode=self._theme_mode), "btn_logs")
+            sky_log_btn.clicked.connect(
+                lambda: OpsLogsDialog(
+                    self._t("logs_skydive_title"), self.ops.skydive.get_logs, theme_watcher=self._theme_watcher, i18n=self._i18n
+                ).exec()
+            )
+            sky_live_btn = self._bind(
+                _icon_btn(self._t("btn_live_mode"), "action_btn", "shield", "dim", height=25, checkable=True, mode=self._theme_mode),
+                "btn_live_mode",
+                tip_key="tip_live_mode",
+            )
+            sky_live_btn.setEnabled(False)
+            sky_live_btn.setChecked(self.ops.skydive.is_live_env_enabled())
+            sky_live_btn.clicked.connect(lambda checked: self._skydive_set_live(checked))
+            sky_start_btn = self._bind(_icon_btn(self._t("btn_start"), "action_btn", "play", "dim", height=25, mode=self._theme_mode), "btn_start")
+            sky_start_btn.setEnabled(False)
+            sky_start_btn.clicked.connect(lambda: self._skydive_quick_action("start"))
+            sky_stop_btn = self._bind(_icon_btn(self._t("btn_stop"), "action_btn", "stop", "dim", height=25, mode=self._theme_mode), "btn_stop")
+            sky_stop_btn.setEnabled(False)
+            sky_stop_btn.clicked.connect(lambda: self._skydive_quick_action("stop"))
+            sky_rst_btn = self._bind(_icon_btn(self._t("btn_restart"), "action_btn", "refresh", "dim", height=25, mode=self._theme_mode), "btn_restart")
+            sky_rst_btn.setEnabled(False)
+            sky_rst_btn.clicked.connect(lambda: self._skydive_quick_action("restart"))
+            self._skydive_con_btn = sky_con_btn
+            self._skydive_live_btn = sky_live_btn
+            self._skydive_btns = (sky_start_btn, sky_stop_btn, sky_rst_btn)
+            sb.addWidget(sky_con_btn)
+            sb.addWidget(sky_log_btn)
+            sb.addWidget(sky_live_btn)
+            sb.addStretch()
+            sb.addWidget(sky_start_btn)
+            sb.addWidget(sky_stop_btn)
+            sb.addWidget(sky_rst_btn)
+            v_sky.addLayout(sb)
+            self._ops_cards["skydive"] = (sky_pill, sky_sub, sky_rst_btn)
+            root.addWidget(c_sky)
+
         # Optional Card 3: Clash (Mihomo) — shown only when installed on this host
         if self.ops.clash.is_installed():
             c_cl, v_cl = self._make_card(compact=True)
@@ -1229,6 +1299,9 @@ class DashboardWindow(QWidget):
         )
         full_btn.clicked.connect(lambda: self._open_ops_center(0))
         root.addWidget(full_btn)
+        root.addStretch()
+        scroll.setWidget(body)
+        outer.addWidget(scroll)
 
         return page
 
@@ -1472,6 +1545,55 @@ class DashboardWindow(QWidget):
 
         Thread(target=work, daemon=True).start()
 
+    def _skydive_quick_action(self, action):
+        if self.ops is None or "skydive" in self._ops_busy or "skydive" not in self._ops_cards:
+            return
+        self._ops_busy.add("skydive")
+        pill, _, _ = self._ops_cards["skydive"]
+        act_key = {"start": "st_starting", "stop": "st_stopping", "restart": "st_restarting"}.get(action, "st_loading")
+        _set_pill(pill, self._t(act_key), "loading")
+        if hasattr(self, "_skydive_btns"):
+            s_b, st_b, r_b = self._skydive_btns
+            sync_service_buttons(s_b, st_b, r_b, "loading", mode=self._theme_mode, busy=True, compact=True)
+        if hasattr(self, "_skydive_live_btn"):
+            self._skydive_live_btn.setEnabled(False)
+            self._skydive_live_btn._last_btn_style = None
+
+        def work():
+            try:
+                self.ops.skydive.service_action(action)
+            except Exception:
+                pass
+            finally:
+                _safe_emit(self._ops_done_relay, "got", "skydive")
+
+        Thread(target=work, daemon=True).start()
+
+    def _skydive_set_live(self, enabled):
+        if self.ops is None or "skydive" in self._ops_busy or "skydive" not in self._ops_cards:
+            return
+        self._ops_busy.add("skydive")
+        pill, _, _ = self._ops_cards["skydive"]
+        cur_st = ((self._last_ops_summary or {}).get("skydive") or {}).get("state", "stopped")
+        if cur_st in ("serving", "loading"):
+            _set_pill(pill, self._t("st_restarting"), "loading")
+        if hasattr(self, "_skydive_btns"):
+            s_b, st_b, r_b = self._skydive_btns
+            sync_service_buttons(s_b, st_b, r_b, "loading", mode=self._theme_mode, busy=True, compact=True)
+        if hasattr(self, "_skydive_live_btn"):
+            self._skydive_live_btn.setEnabled(False)
+            self._skydive_live_btn._last_btn_style = None
+
+        def work():
+            try:
+                self.ops.skydive.set_live_mode(bool(enabled))
+            except Exception:
+                pass
+            finally:
+                _safe_emit(self._ops_done_relay, "got", "skydive")
+
+        Thread(target=work, daemon=True).start()
+
     def _ops_quick_restart(self, key):
         if self.ops is None or key in self._ops_busy or key not in self._ops_cards:
             return
@@ -1483,6 +1605,7 @@ class DashboardWindow(QWidget):
         self._ops_busy.add(key)
         pill, _, rst_btn = self._ops_cards[key]
         rst_btn.setEnabled(False)
+        rst_btn._last_btn_style = None
         _set_pill(pill, self._t("st_restarting" if action == "restart" else "st_starting"), "loading")
 
         def work():
@@ -1504,8 +1627,10 @@ class DashboardWindow(QWidget):
 
     def _on_ops_action_done(self, key):
         self._ops_busy.discard(key)
-        if key in self._ops_cards:
-            self._ops_cards[key][2].setEnabled(True)
+        if key in self._ops_cards and key not in ("muse", "skydive"):
+            btn = self._ops_cards[key][2]
+            btn.setEnabled(True)
+            btn._last_btn_style = None
         self._refresh_ops_state_async()
 
     def _refresh_ops_state_async(self):
@@ -1590,6 +1715,43 @@ class DashboardWindow(QWidget):
                 self._theme_mode,
             )
             rst_btn.setText(self._t("btn_restart" if running else "btn_start"))
+
+        sky = summary.get("skydive") or {}
+        if "skydive" not in self._ops_busy and "skydive" in self._ops_cards:
+            pill, sub, _ = self._ops_cards["skydive"]
+            st = sky.get("state", "stopped")
+            installed = st != "not_installed"
+            unit_ok = bool(sky.get("installed_unit", installed))
+            dry_run = bool(sky.get("dry_run", True))
+            live_env = bool(sky.get("live_env", not dry_run))
+            st_lbl = self._t("st_not_installed") if not installed else (self._t(f"st_{st}") if st in ("serving", "loading", "stopped") else st.title())
+            mode_tag = self._t("st_dry_run" if dry_run else "st_live")
+            pill_state = "warning" if (st == "serving" and not dry_run) else ("stopped" if not installed else st)
+            _set_pill(pill, f"{st_lbl} · {mode_tag}" if st == "serving" else st_lbl, pill_state)
+            if st == "serving":
+                cap_lbl = str(sky.get("capture_backend") or "--").replace("wayland_", "")
+                vad_lbl = str(sky.get("vad_backend") or "--")
+                sub.setText(f":{sky.get('port', 8790)} · {vad_lbl} · {cap_lbl}")
+            else:
+                sub.setText(f":{sky.get('port', 8790)} · {mode_tag}" if installed else self._t("st_not_installed"))
+            if hasattr(self, "_skydive_con_btn"):
+                _set_btn_style(self._skydive_con_btn, "emerald_btn" if st == "serving" else "action_btn", st == "serving", "external", "emerald" if st == "serving" else "dim", 11, self._theme_mode)
+            if hasattr(self, "_skydive_live_btn"):
+                self._skydive_live_btn.blockSignals(True)
+                self._skydive_live_btn.setChecked(live_env)
+                _set_btn_style(
+                    self._skydive_live_btn,
+                    "live_active_btn" if live_env else "action_btn",
+                    unit_ok,
+                    "zap" if live_env else "shield",
+                    "white" if live_env else "muted",
+                    11,
+                    self._theme_mode,
+                )
+                self._skydive_live_btn.blockSignals(False)
+            if hasattr(self, "_skydive_btns"):
+                s_b, st_b, r_b = self._skydive_btns
+                sync_service_buttons(s_b, st_b, r_b, st, mode=self._theme_mode, busy=False, avail=unit_ok, compact=True)
 
         clash = summary.get("clash") or {}
         if "clash" not in self._ops_busy and "clash" in self._ops_cards:
@@ -1869,7 +2031,12 @@ class CommandCenterApp(QSystemTrayIcon):
         self._llm_cache = {}
         self._hw_cache = {}
         self.power = PowerController(
-            self.notifier, display_ctrl=self.display, rgb_ctrl=self.rgb, llm_ctrl=self.llm, muse_ctrl=self.ops.muse
+            self.notifier,
+            display_ctrl=self.display,
+            rgb_ctrl=self.rgb,
+            llm_ctrl=self.llm,
+            muse_ctrl=self.ops.muse,
+            skydive_ctrl=self.ops.skydive,
         )
 
         self.dashboard = DashboardWindow(
@@ -2076,17 +2243,29 @@ class CommandCenterApp(QSystemTrayIcon):
         rtr_c = self._ops_cache.get("router") or {}
         muse_c = self._ops_cache.get("muse") or {}
         jev_c = self._ops_cache.get("jev") or {}
+        sky_c = self._ops_cache.get("skydive") or {}
         llm_c = self._llm_cache
 
         rtr_st = rtr_c.get("state")
         muse_st = muse_c.get("state")
         jev_st = jev_c.get("state")
+        sky_installed = self.ops.skydive.is_installed()
+        sky_st = sky_c.get("state")
         llm_running = bool(llm_c.get("running", False))
         llm_ok = bool(llm_c.get("ok", False))
         llm_avail = bool(llm_c.get("avail", self.llm.available))
 
-        ai_up = sum(1 for x in (rtr_st == "serving", llm_ok, muse_st == "serving", jev_st == "serving") if x)
-        ai_menu = self.menu.addMenu(svg_icon("cpu", ic_g, 14), f"{self._t('menu_ai_stack')} ({ai_up}/4)")
+        ai_total = 4 + (1 if sky_installed else 0)
+        ai_up = sum(
+            1 for x in (
+                rtr_st == "serving",
+                llm_ok,
+                muse_st == "serving",
+                jev_st == "serving",
+                sky_installed and sky_st == "serving",
+            ) if x
+        )
+        ai_menu = self.menu.addMenu(svg_icon("cpu", ic_g, 14), f"{self._t('menu_ai_stack')} ({ai_up}/{ai_total})")
 
         # 2a. Z13 Router (:8082)
         rtr_installed = rtr_st != "not_installed"
@@ -2189,6 +2368,46 @@ class CommandCenterApp(QSystemTrayIcon):
         jev_rst_act.triggered.connect(
             lambda _=False: self._run_bg_action(lambda: self.ops.jev.service_action("restart"))
         )
+
+        # 2e. Optional MiniSkydive-Z13 (:8790)
+        if sky_installed:
+            if sky_st == "serving":
+                mode_lbl = self._t("st_dry_run" if sky_c.get("dry_run", True) else "st_live")
+                sky_sum = f"{mode_lbl} · {sky_c.get('vad_backend', '--')}"
+            elif sky_st == "stopped":
+                sky_sum = self._t("st_stopped")
+            elif sky_st == "loading":
+                sky_sum = self._t("st_loading")
+            else:
+                sky_sum = "…"
+            sky_sub = ai_menu.addMenu(f"{self._t('menu_ai_skydive').format(port=sky_c.get('port', 8790))} ({sky_sum})")
+            con_act = sky_sub.addAction(self._t("menu_open_console"))
+            con_act.setEnabled(sky_st == "serving")
+            con_act.triggered.connect(lambda _=False: self.ops.skydive.open_console())
+            sky_sub.addAction(self._t("menu_view_logs")).triggered.connect(
+                lambda _=False: OpsLogsDialog(
+                    self._t("logs_skydive_title"), self.ops.skydive.get_logs, theme_watcher=self.theme_watcher, i18n=self.i18n
+                ).exec()
+            )
+            sky_unit_ok = bool(sky_c.get("installed_unit", False))
+            sky_live_act = QAction(self._t("menu_skydive_live"), sky_sub)
+            sky_live_act.setCheckable(True)
+            sky_live_act.setEnabled(sky_unit_ok)
+            sky_live_act.setChecked(bool(sky_c.get("live_env", False)))
+            sky_live_act.triggered.connect(
+                lambda c: self._run_bg_action(lambda: self.ops.skydive.set_live_mode(bool(c)))
+            )
+            sky_sub.addAction(sky_live_act)
+            sky_sub.addSeparator()
+            sky_run = sky_st in ("serving", "loading")
+            for lbl_k, act, en in [
+                ("btn_start", "start", sky_unit_ok and not sky_run),
+                ("btn_stop", "stop", sky_unit_ok and sky_run),
+                ("btn_restart", "restart", sky_unit_ok and sky_run),
+            ]:
+                a = sky_sub.addAction(self._t(lbl_k))
+                a.setEnabled(en)
+                a.triggered.connect(lambda _=False, ac=act: self._run_bg_action(lambda: self.ops.skydive.service_action(ac)))
 
         ai_menu.addSeparator()
         guard_act = QAction(self._t("menu_batt_autostop"), ai_menu)

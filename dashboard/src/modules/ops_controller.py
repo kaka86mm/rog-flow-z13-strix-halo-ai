@@ -1,5 +1,5 @@
 """
-Ops & Maintenance Controllers for Strix Halo Command Center (v8.8.3)
+Ops & Maintenance Controllers for Strix Halo Command Center (v8.8.6)
 Provides live telemetry, diagnostics, and maintenance actions for:
   - Z13 Smart Router Gateway (z13-router.service, :8082)
   - Muse Glimmer 1.5 30B (osmos-muse-glimmer.service, :8081)
@@ -1317,8 +1317,9 @@ class MuseController:
 
     def run_quick_bench(self):
         port = self._port()
-        use_router = _tcp_open("127.0.0.1", _ROUTER_PORT, timeout=0.4)
-        target_port = _ROUTER_PORT if use_router else port
+        rtr_port = RouterController()._port()
+        use_router = _tcp_open("127.0.0.1", rtr_port, timeout=0.4)
+        target_port = rtr_port if use_router else port
         payload = json.dumps({
             "model": os.environ.get("Z13_MUSE_MODEL", "glimmer_1_5"),
             "max_tokens": 192,
@@ -1579,6 +1580,233 @@ class RouterController:
 
 
 # =============================================================================
+# 5b. MiniSkydive-Z13 Full-Duplex Desktop Agent Controller (optional)
+# =============================================================================
+class MiniSkydiveController:
+    SERVICE = "miniskydive-z13.service"
+    ENV_FILE = Path.home() / ".config/strix-halo/miniskydive.env"
+    DEFAULT_PORT = _safe_port_env("SKYDIVE_PORT", 8790)
+
+    def __init__(self, notifier=None):
+        self.notifier = notifier
+        self._installed_cache = None
+        self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+    @classmethod
+    def _repo_dir(cls):
+        raw = os.environ.get("SKYDIVE_REPO_DIR", "").strip()
+        return Path(raw) if raw else None
+
+    def _env_vals(self):
+        return _parse_env_file(self.ENV_FILE)
+
+    @classmethod
+    def _port_for_env(cls, env_file):
+        vals = _parse_env_file(env_file)
+        raw = vals.get("SKYDIVE_PORT") or os.environ.get("SKYDIVE_PORT")
+        try:
+            p = int(str(raw).strip())
+            return p if 1 <= p <= 65535 else cls.DEFAULT_PORT
+        except (TypeError, ValueError):
+            return cls.DEFAULT_PORT
+
+    def _port(self):
+        return self._port_for_env(self.ENV_FILE)
+
+    def console_url(self):
+        return f"http://127.0.0.1:{self._port()}/console"
+
+    def is_live_env_enabled(self):
+        raw = (self._env_vals().get("SKYDIVE_LIVE") or "0").strip().lower()
+        return raw in ("1", "true", "yes", "on")
+
+    def is_installed(self):
+        if self._installed_cache is None:
+            repo = self._repo_dir()
+            self._installed_cache = bool(
+                _unit_installed(self.SERVICE, user=True)
+                or (repo is not None and (repo / "linux" / "start_z13.sh").is_file())
+            )
+        return self._installed_cache
+
+    def is_active(self):
+        rc, out, _ = _run(["systemctl", "--user", "is-active", self.SERVICE], timeout=3)
+        return rc == 0 and out == "active"
+
+    def _http_json(self, path, timeout=2.0):
+        try:
+            with self._opener.open(f"http://127.0.0.1:{self._port()}{path}", timeout=timeout) as r:
+                return r.status, json.loads(r.read().decode("utf-8", errors="replace"))
+        except Exception as e:
+            return 0, {"error": str(e)}
+
+    def get_status(self):
+        port = self._port()
+        unit_ok = _unit_installed(self.SERVICE, user=True)
+        installed = self.is_installed()
+        active = self.is_active() if unit_ok else False
+        live_env = self.is_live_env_enabled()
+        if not installed:
+            return {
+                "installed": False,
+                "installed_unit": False,
+                "active": False,
+                "state": "not_installed",
+                "port": port,
+                "console_url": self.console_url(),
+                "dry_run": not live_env,
+                "live_env": live_env,
+            }
+        code, st = (self._http_json("/health", timeout=2.0) if (active or _tcp_open("127.0.0.1", port, 0.5)) else (0, {}))
+        if code == 200 and isinstance(st, dict) and "state" in st:
+            perms = st.get("permissions") or {}
+            return {
+                "installed": True,
+                "installed_unit": unit_ok,
+                "active": active,
+                "state": "serving",
+                "port": port,
+                "console_url": self.console_url(),
+                "agent_state": st.get("state", "idle"),
+                "dry_run": bool(st.get("dry_run", True)),
+                "live_env": live_env,
+                "model": st.get("model", "--"),
+                "vad_backend": st.get("vad_backend", "--"),
+                "asr_mode": st.get("asr_mode", "--"),
+                "capture_backend": perms.get("capture_backend", "--"),
+                "input_backend": perms.get("input_backend", "--"),
+                "tasks_processed": int(st.get("tasks_processed") or 0),
+                "has_frame": bool(st.get("has_frame", False)),
+            }
+        return {
+            "installed": True,
+            "installed_unit": unit_ok,
+            "active": active,
+            "state": "loading" if active else "stopped",
+            "port": port,
+            "console_url": self.console_url(),
+            "agent_state": "--",
+            "dry_run": not live_env,
+            "live_env": live_env,
+            "model": "--",
+            "vad_backend": "--",
+            "asr_mode": "--",
+            "capture_backend": "--",
+            "input_backend": "--",
+            "tasks_processed": 0,
+            "has_frame": False,
+        }
+
+    def service_action(self, action):
+        if action not in ("start", "stop", "restart"):
+            return False, "invalid action"
+        rc, _, err = _run(["systemctl", "--user", action, self.SERVICE], timeout=25)
+        ok = rc == 0
+        if self.notifier:
+            self.notifier.notify(
+                "MiniSkydive",
+                f"{action.title()} {'succeeded' if ok else 'failed: ' + err}",
+                "success" if ok else "error",
+                2500,
+            )
+        return ok, "" if ok else err
+
+    def set_live_mode(self, enabled):
+        import tempfile
+
+        val = "1" if enabled else "0"
+        tmp_path = None
+        try:
+            self.ENV_FILE.parent.mkdir(parents=True, exist_ok=True)
+            lines = []
+            seen = False
+            if self.ENV_FILE.is_file():
+                for raw in self.ENV_FILE.read_text(encoding="utf-8", errors="ignore").splitlines():
+                    stripped = raw.strip()
+                    if stripped and not stripped.startswith("#") and "=" in stripped:
+                        lhs = stripped.split("=", 1)[0].strip()
+                        if lhs.startswith("export "):
+                            lhs = lhs[7:].strip()
+                        elif lhs.startswith("export\t"):
+                            lhs = lhs[7:].strip()
+                        if lhs == "SKYDIVE_LIVE":
+                            if not seen:
+                                lines.append(f"SKYDIVE_LIVE={val}")
+                                seen = True
+                            continue
+                    lines.append(raw)
+            if not seen:
+                lines.append(f"SKYDIVE_LIVE={val}")
+            fd, tmp_path = tempfile.mkstemp(dir=str(self.ENV_FILE.parent), prefix=".miniskydive.", suffix=".tmp")
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write("\n".join(lines) + "\n")
+            os.chmod(tmp_path, 0o600)
+            os.replace(tmp_path, self.ENV_FILE)
+            tmp_path = None
+        except Exception as e:
+            if tmp_path and os.path.exists(tmp_path):
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
+            if self.notifier:
+                self.notifier.notify("MiniSkydive", f"Failed to update live mode: {e}", "error", 3000)
+            return False, str(e)
+
+        if self.is_active():
+            ok, err = self.service_action("restart")
+            if ok and self.notifier:
+                self.notifier.notify(
+                    "MiniSkydive",
+                    "Switched to LIVE mode (real mouse/keyboard control active). Click Console to open UI."
+                    if enabled
+                    else "Switched to DRY-RUN mode (real mouse/keyboard control disabled).",
+                    "warning" if enabled else "info",
+                    4500,
+                )
+            return ok, err
+        if self.notifier:
+            self.notifier.notify(
+                "MiniSkydive",
+                "LIVE mode saved (takes effect on next start)."
+                if enabled
+                else "DRY-RUN mode saved.",
+                "warning" if enabled else "info",
+                3500,
+            )
+        return True, ""
+
+    def open_console(self):
+        url = self.console_url()
+        if not shutil.which("xdg-open"):
+            msg = f"xdg-open not found; open manually: {url}"
+            if self.notifier:
+                self.notifier.notify("MiniSkydive", msg, "warning", 4000)
+            return False, msg
+        try:
+            proc = subprocess.Popen(
+                ["xdg-open", url],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                close_fds=True,
+                start_new_session=True,
+            )
+            threading.Thread(target=proc.wait, daemon=True).start()
+            return True, ""
+        except Exception as e:
+            if self.notifier:
+                self.notifier.notify("MiniSkydive", f"Failed to open console: {e}", "error", 3000)
+            return False, str(e)
+
+    def get_logs(self, lines=150):
+        _, out, err = _run(
+            ["journalctl", "--user", "-u", self.SERVICE, "-n", str(lines), "--no-pager"],
+            timeout=6,
+        )
+        return out or err or "(no logs)"
+
+
+# =============================================================================
 # 6. System Ops Controller (Router, Muse, z13ctl, z13-refresh, diagnostics)
 # =============================================================================
 class SystemOpsController:
@@ -1593,7 +1821,17 @@ class SystemOpsController:
         self.notifier = notifier
 
     def _service_entries(self):
-        entries = list(self.USER_SERVICES)
+        rp = RouterController()._port()
+        mp = MuseController()._port()
+        entries = [
+            ("z13-router.service", f"Z13 Smart AI Router (:{rp})", f"Z13 智能路由网关 (:{rp})"),
+            ("osmos-muse-glimmer.service", f"Muse Glimmer 1.5 30B (:{mp})", f"Muse Glimmer 1.5 大模型 (:{mp})"),
+            ("z13ctl.service", "z13ctl Hardware Daemon", "z13ctl 硬件守护进程"),
+            ("z13-refresh.service", "Auto Refresh Switcher (60/180Hz)", "屏幕刷新率自动切换 (60/180Hz)"),
+        ]
+        if _unit_installed(MiniSkydiveController.SERVICE, user=True):
+            p = MiniSkydiveController._port_for_env(MiniSkydiveController.ENV_FILE)
+            entries.append((MiniSkydiveController.SERVICE, f"MiniSkydive Agent (:{p})", f"MiniSkydive 桌面代理 (:{p})"))
         extra = os.environ.get("STRIX_EXTRA_USER_SERVICES", "").strip()
         if extra:
             seen = {u for u, _, _ in entries}
@@ -1672,10 +1910,11 @@ class SystemOpsController:
         lines.append(f"Failed user units:   {f_usr or 'none'}")
         lines.append("\n=== AI Stack Endpoints ===")
         for name, port in [
-            ("Z13 Router", _ROUTER_PORT),
+            ("Z13 Router", RouterController()._port()),
             ("Qwen4-35B-A3B (gufo)", _LLM_PORT),
-            ("Muse Glimmer 1.5 (osmos)", _MUSE_PORT),
+            ("Muse Glimmer 1.5 (osmos)", MuseController()._port()),
             ("Jev NPU (flm-decision)", _JEV_PORT),
+            *([("MiniSkydive-Z13", MiniSkydiveController._port_for_env(MiniSkydiveController.ENV_FILE))] if _unit_installed(MiniSkydiveController.SERVICE, user=True) else []),
         ]:
             up = _tcp_open("127.0.0.1", port, timeout=1.0)
             lines.append(f"  [{'UP' if up else 'DOWN':4s}] {name:28s} :{port}")
@@ -1703,12 +1942,13 @@ class SystemOpsController:
 
 
 class OpsManager:
-    """Facade combining Z13 Router, Muse Glimmer 1.5, Jev NPU, optional Clash/NodeBabyLink, and System Ops."""
+    """Facade combining Z13 Router, Muse Glimmer 1.5, Jev NPU, optional MiniSkydive/Clash/NodeBabyLink, and System Ops."""
 
     def __init__(self, notifier=None):
         self.notifier = notifier
         self.router = RouterController(notifier)
         self.muse = MuseController(notifier)
+        self.skydive = MiniSkydiveController(notifier)
         self.clash = ClashController(notifier)
         self.nblink = NodeBabyLinkController(notifier)
         self.jev = JevController(notifier)
@@ -1720,6 +1960,7 @@ class OpsManager:
             "router": self.router.get_status(),
             "muse": self.muse.get_status(),
             "jev": self.jev.get_status(),
+            "skydive": self.skydive.get_status() if self.skydive.is_installed() else {"installed": False, "active": False, "state": "not_installed"},
             "clash": self.clash.get_status() if self.clash.is_installed() else {"installed": False, "active": False, "state": "not_installed"},
             "nblink": self.nblink.get_status() if self.nblink.is_installed() else {"installed": False, "active": False, "state": "not_installed"},
         }

@@ -17,10 +17,10 @@ fi
 if [ -f "$ENV_FILE" ]; then
   # Parse KEY=VAL safely without executing shell syntax; caller env overrides file, later file lines override earlier ones.
   declare -A _CALLER_SET=()
-  while IFS='=' read -r _ek _ev; do
+  while IFS= read -r _ek; do
     [[ "$_ek" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || continue
     [ -n "${!_ek:-}" ] && _CALLER_SET["$_ek"]=1
-  done < <(env)
+  done < <(compgen -e)
   while IFS= read -r raw_line || [ -n "$raw_line" ]; do
     line="${raw_line#"${raw_line%%[![:space:]]*}"}"
     [ -z "$line" ] && continue

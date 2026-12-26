@@ -433,14 +433,16 @@ class LLMController:
     def run_quick_bench(self):
         """Run a short greedy 128-token generation (via z13-router GpuGate when up, else direct :8080)."""
         import socket
+        from modules.ops_controller import RouterController
         model_id = self.get_active_model_id()
+        rtr_port = RouterController()._port()
         use_router = False
         try:
-            with socket.create_connection(("127.0.0.1", LLM_ROUTER_PORT), timeout=0.4):
+            with socket.create_connection(("127.0.0.1", rtr_port), timeout=0.4):
                 use_router = True
         except OSError:
             use_router = False
-        target_port = LLM_ROUTER_PORT if use_router else LLM_API_PORT
+        target_port = rtr_port if use_router else LLM_API_PORT
         payload = json.dumps({
             "model": model_id,
             "max_tokens": 128,

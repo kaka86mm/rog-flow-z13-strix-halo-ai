@@ -168,7 +168,7 @@ install_services() {
   run_cmd install -Dm755 "$REPO_ROOT/router/z13-router.py" "$OPS_DIR/z13-router.py"
   run_cmd install -Dm755 "$REPO_ROOT/router/z13-router.sh" "$OPS_DIR/z13-router.sh"
   if [[ ! -f "$OPS_DIR/z13-router.env" ]]; then
-    run_cmd install -Dm644 "$REPO_ROOT/router/z13-router.env.example" "$OPS_DIR/z13-router.env"
+    run_cmd install -Dm600 "$REPO_ROOT/router/z13-router.env.example" "$OPS_DIR/z13-router.env"
   fi
 
   for s in gufo-qwen4.sh osmos-muse-glimmer-1.5.sh flm-decision.sh; do
@@ -299,8 +299,25 @@ install_dashboard() {
   fi
   run_cmd chmod +x "$CC_DIR/install-tray.sh" "$CC_DIR/src/command_center.py"
   run_cmd "$CC_DIR/install-tray.sh"
+  local unit_src="$REPO_ROOT/services/systemd/user/strix-halo-dashboard.service"
+  local unit_dst="$USER_SYSTEMD/strix-halo-dashboard.service"
+  if [[ -f "$unit_src" ]]; then
+    run_cmd mkdir -p "$USER_SYSTEMD"
+    if [[ "$DRY_RUN" -eq 1 ]]; then
+      echo "  [dry-run] render $unit_src -> $unit_dst"
+    else
+      local py_bin="${PYTHON_BIN:-/usr/bin/python3}"
+      local esc_cc esc_py
+      esc_cc=$(printf '%s\n' "$CC_DIR" | sed -e 's/%/%%/g' -e 's/[&|\\]/\\&/g')
+      esc_py=$(printf '%s\n' "$py_bin" | sed -e 's/%/%%/g' -e 's/[&|\\]/\\&/g')
+      sed -e "s|/usr/bin/python3|$esc_py|g" -e "s|%h/command-center|$esc_cc|g" "$unit_src" > "$unit_dst"
+      chmod 644 "$unit_dst"
+      systemctl --user daemon-reload 2>/dev/null || true
+    fi
+  fi
   echo "    Ensure Python dependencies are installed:"
   echo "      sudo apt install -y python3-pyqt6 python3-pyqt6.qtsvg python3-dbus python3-gi"
+  echo "    Optional systemd supervision: systemctl --user enable --now strix-halo-dashboard.service"
 }
 
 [[ "$DO_SYSTEM" -eq 1 ]] && install_system

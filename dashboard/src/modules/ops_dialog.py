@@ -1,5 +1,5 @@
 """
-Ops & Maintenance Dialogs for Strix Halo Command Center (v8.8.3)
+Ops & Maintenance Dialogs for Strix Halo Command Center (v8.8.6)
 Adaptive Light/Dark + Bilingual (简体中文 / English) PyQt6 Maintenance Center:
   - Tab 0: Z13 Smart Router (:8082) & Muse Glimmer 1.5 (:8081)
   - Tab 1: Jev / NPU (FastFlowLM Decision Server)

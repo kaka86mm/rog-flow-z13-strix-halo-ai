@@ -996,6 +996,7 @@ def test_custom_models_env_autoload_and_lan_hosts():
             "Z13_MUSE_MODEL=custom-deep-muse\n"
             "export Z13_BLOCK_DESTRUCTIVE=1\n"
             "Z13_ALLOWED_HOSTS=z13.lan\n"
+            "Z13_ADMIN_TOKEN=test-admin-secret\n"
         )
         env_path = tf.name
 
@@ -1025,7 +1026,7 @@ def test_custom_models_env_autoload_and_lan_hosts():
                 time.sleep(0.1)
 
         # 35. Standalone Z13_ENV_FILE autoloaded block_destructive=True
-        st = cli.get(f"{base}/stats").json()
+        st = cli.get(f"{base}/stats", headers={"Authorization": "Bearer test-admin-secret"}).json()
         assert st["config"]["block_destructive"] is True, f"env file not autoloaded: {st['config']}"
 
         # 36. Custom Z13_QWEN4_MODEL & Z13_MUSE_MODEL route explicitly (not falling back to auto/Jev)
@@ -1043,22 +1044,37 @@ def test_custom_models_env_autoload_and_lan_hosts():
         assert r_m.status_code == 200 and r_m.headers.get("x-z13-target") == "muse" and r_m.headers.get("x-z13-reason") == "explicit", r_m.headers
         assert r_m.headers.get("x-z13-effort") == "xhigh", f"mixed-case explicit model dropped reasoning_effort: {r_m.headers}"
 
-        # 37. Z13_HOST=0.0.0.0 allows LAN IP Host on API endpoints while keeping /admin/* restricted unless in Z13_ALLOWED_HOSTS
+        # 37. Z13_HOST=0.0.0.0 allows LAN IP Host on API endpoints while keeping /admin/* restricted unless in Z13_ALLOWED_HOSTS or valid Bearer token
         r_lan_api = cli.get(f"{base}/v1/models", headers={"Host": f"192.0.2.55:{p_rtr}"})
         assert r_lan_api.status_code == 200, f"expected 200 for LAN API host when Z13_HOST=0.0.0.0, got {r_lan_api.status_code}"
         r_lan_adm_deny = cli.get(f"{base}/stats", headers={"Host": f"192.0.2.55:{p_rtr}"})
         assert r_lan_adm_deny.status_code == 403, f"expected 403 for unallowed LAN /stats host, got {r_lan_adm_deny.status_code}"
-        r_lan_adm_ok = cli.get(f"{base}/stats", headers={"Host": f"z13.lan:{p_rtr}"})
+        r_lan_adm_ok = cli.get(f"{base}/stats", headers={"Host": f"z13.lan:{p_rtr}", "Authorization": "Bearer test-admin-secret"})
         assert r_lan_adm_ok.status_code == 200, f"expected 200 for Z13_ALLOWED_HOSTS admin host, got {r_lan_adm_ok.status_code}"
+        r_lan_adm_tok = cli.get(f"{base}/stats", headers={"Host": f"192.0.2.55:{p_rtr}", "Authorization": "Bearer test-admin-secret"})
+        assert r_lan_adm_tok.status_code == 200, f"expected 200 for valid Bearer token on LAN Host, got {r_lan_adm_tok.status_code}"
 
-        # 38. /admin/config persist updates `export KEY=VAL` in-place (no duplicate keys) and preserves original Z13_PORT
-        r_upd = cli.post(f"{base}/admin/config", json={"block_destructive": False})
+        # 38. /admin/config persist updates `export KEY=VAL` in-place (no duplicate keys), keeps 0600, and preserves original Z13_PORT
+        r_upd = cli.post(f"{base}/admin/config", headers={"Authorization": "Bearer test-admin-secret"}, json={"block_destructive": False})
         assert r_upd.status_code == 200
+        assert (os.stat(env_path).st_mode & 0o777) == 0o600, f"z13-router.env mode not 0600: {oct(os.stat(env_path).st_mode)}"
         env_after = open(env_path, encoding="utf-8").read()
         assert 'Z13_PORT="8082"' in env_after and "Z13_BLOCK_DESTRUCTIVE=0" in env_after, env_after
         assert env_after.count("Z13_BLOCK_DESTRUCTIVE=") == 1, f"duplicate Z13_BLOCK_DESTRUCTIVE in .env:\n{env_after}"
 
-        print("PASS test_custom_models_env_autoload_and_lan_hosts (suites 35-38)")
+        # 39. Muse message normalization converts Responses input_text/input_image while preserving developer role
+        m_msgs, m_changed = mod._normalize_messages_for_backend(
+            [
+                {"role": "developer", "content": "be strict"},
+                {"role": "user", "content": [{"type": "input_text", "text": "describe"}, {"type": "input_image", "image_url": "https://example.com/a.png"}]},
+            ],
+            map_developer_to_system=False,
+        )
+        assert m_changed and m_msgs[0]["role"] == "developer"
+        assert m_msgs[1]["content"][0] == {"type": "text", "text": "describe"}
+        assert m_msgs[1]["content"][1] == {"type": "image_url", "image_url": {"url": "https://example.com/a.png"}}
+
+        print("PASS test_custom_models_env_autoload_and_lan_hosts (suites 35-39)")
     finally:
         cli.close()
         proc.terminate()

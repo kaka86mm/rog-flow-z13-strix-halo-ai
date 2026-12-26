@@ -19,6 +19,7 @@ from modules.llm_controller import LLMController, _safe_port_env as _llm_safe_po
 from modules.ops_controller import (
     ClashController,
     JevController,
+    MiniSkydiveController,
     MuseController,
     NodeBabyLinkController,
     OpsManager,
@@ -88,11 +89,13 @@ class TestPowerControllerBatteryGuard(unittest.TestCase):
         fake_llm.is_running.return_value = True
         fake_muse = mock.MagicMock()
         fake_muse.is_active.return_value = True
+        fake_skydive = mock.MagicMock()
+        fake_skydive.is_active.return_value = True
 
         with mock.patch.object(PowerController, "check_available", return_value=False), \
              mock.patch.object(PowerController, "_load_auto_config", return_value=None), \
              mock.patch.object(PowerController, "_read_current_profile", return_value="balanced"):
-            pc = PowerController(n, llm_ctrl=fake_llm, muse_ctrl=fake_muse)
+            pc = PowerController(n, llm_ctrl=fake_llm, muse_ctrl=fake_muse, skydive_ctrl=fake_skydive)
             pc._auto_enabled = False
             pc._auto_stop_llm = True
             pc._last_plugged = True
@@ -100,16 +103,17 @@ class TestPowerControllerBatteryGuard(unittest.TestCase):
             with mock.patch.object(pc, "get_battery_info", return_value={"plugged": False}), \
                  mock.patch.object(pc, "set_profile") as mock_set_prof:
                 pc.check_auto_switch()
-                # Must NOT switch profile when _auto_enabled=False, MUST stop LLMs when _auto_stop_llm=True
+                # Must NOT switch profile when _auto_enabled=False, MUST stop LLMs + MiniSkydive when _auto_stop_llm=True
                 mock_set_prof.assert_not_called()
 
             # Wait briefly for daemon stop threads
             for _ in range(20):
-                if fake_llm.stop.called and fake_muse.service_action.called:
+                if fake_llm.stop.called and fake_muse.service_action.called and fake_skydive.service_action.called:
                     break
                 threading.Event().wait(0.05)
             fake_llm.stop.assert_called_once()
             fake_muse.service_action.assert_called_once_with("stop")
+            fake_skydive.service_action.assert_called_once_with("stop")
 
     def test_custom_z13ctl_ac_profile_preserved_and_applied(self):
         n = DummyNotifier()
@@ -180,14 +184,18 @@ class TestOptionalServicesHiddenWhenUninstalled(unittest.TestCase):
         ops = OpsManager(n)
         with mock.patch.object(ops.clash, "is_installed", return_value=False), \
              mock.patch.object(ops.nblink, "is_installed", return_value=False), \
+             mock.patch.object(ops.skydive, "is_installed", return_value=False), \
              mock.patch.object(ops.clash, "get_status") as m_cl, \
              mock.patch.object(ops.nblink, "get_status") as m_nb, \
+             mock.patch.object(ops.skydive, "get_status") as m_sk, \
              mock.patch.object(ops.router, "get_status", return_value={"state": "not_installed"}), \
              mock.patch.object(ops.muse, "get_status", return_value={"state": "not_installed"}), \
              mock.patch.object(ops.jev, "get_status", return_value={"state": "not_installed"}):
             summary = ops.get_compact_summary()
             m_cl.assert_not_called()
             m_nb.assert_not_called()
+            m_sk.assert_not_called()
+            self.assertEqual(summary["skydive"]["state"], "not_installed")
             self.assertEqual(summary["clash"]["state"], "not_installed")
             self.assertEqual(summary["nblink"]["state"], "not_installed")
 
@@ -305,6 +313,43 @@ class TestMuseSlotsDirResolution(unittest.TestCase):
             _set_btn_style(btn, "emerald_btn", True, "play", "emerald", 11, "light")
             m_ic.assert_called_once()
 
+        # Regression: manual setEnabled(True) must NOT trick memoized _set_btn_style into leaving Restart enabled
+        r_btn = QPushButton("Restart")
+        _set_btn_style(r_btn, "action_btn", False, "refresh", "sky", 11, "dark")
+        self.assertFalse(r_btn.isEnabled())
+        r_btn.setEnabled(True)
+        _set_btn_style(r_btn, "action_btn", False, "refresh", "sky", 11, "dark")
+        self.assertFalse(r_btn.isEnabled())
+
+    def test_on_ops_action_done_preserves_muse_restart_disabled(self):
+        import types
+        from PyQt6.QtWidgets import QApplication, QLabel, QPushButton
+        from command_center import DashboardWindow
+        from modules.ui_theme import _set_btn_style
+
+        app = QApplication.instance() or QApplication([])
+        _ = app
+        stub = types.SimpleNamespace()
+        stub._ops_busy = {"muse", "skydive", "router"}
+        ms_rst = QPushButton("Restart")
+        sky_rst = QPushButton("Restart")
+        rtr_rst = QPushButton("Restart")
+        _set_btn_style(ms_rst, "action_btn", False, "refresh", "sky", 11, "dark")
+        _set_btn_style(sky_rst, "action_btn", False, "refresh", "sky", 11, "dark")
+        rtr_rst.setEnabled(False)
+        stub._ops_cards = {
+            "muse": (QLabel(), QLabel(), ms_rst),
+            "skydive": (QLabel(), QLabel(), sky_rst),
+            "router": (QLabel(), QLabel(), rtr_rst),
+        }
+        stub._refresh_ops_state_async = lambda: None
+        DashboardWindow._on_ops_action_done(stub, "muse")
+        DashboardWindow._on_ops_action_done(stub, "skydive")
+        DashboardWindow._on_ops_action_done(stub, "router")
+        self.assertFalse(ms_rst.isEnabled())
+        self.assertFalse(sky_rst.isEnabled())
+        self.assertTrue(rtr_rst.isEnabled())
+
     def test_single_instance_flock_rejects_second_holder(self):
         from command_center import _acquire_instance_lock
 
@@ -320,6 +365,96 @@ class TestMuseSlotsDirResolution(unittest.TestCase):
             fh3 = _acquire_instance_lock(lp)
             self.assertIsNotNone(fh3)
             fh3.close()
+
+
+class TestMiniSkydiveController(unittest.TestCase):
+    def test_status_and_live_mode_env_persistence(self):
+        with tempfile.TemporaryDirectory() as td:
+            ef = Path(td) / "miniskydive.env"
+            ef.write_text("SKYDIVE_PORT=8795\nSKYDIVE_LIVE=0\n", encoding="utf-8")
+            ctrl = MiniSkydiveController(DummyNotifier())
+            ctrl.ENV_FILE = ef
+            self.assertEqual(ctrl._port(), 8795)
+            self.assertFalse(ctrl.is_live_env_enabled())
+
+            with mock.patch.object(ctrl, "is_active", return_value=False):
+                ok, err = ctrl.set_live_mode(True)
+                self.assertTrue(ok, err)
+                self.assertTrue(ctrl.is_live_env_enabled())
+                self.assertIn("SKYDIVE_PORT=8795", ef.read_text(encoding="utf-8"))
+                self.assertEqual(ef.stat().st_mode & 0o777, 0o600)
+
+            with mock.patch.object(ctrl, "is_active", return_value=True), \
+                 mock.patch.object(ctrl, "service_action", return_value=(True, "")) as m_act:
+                ok, _ = ctrl.set_live_mode(False)
+                self.assertTrue(ok)
+                self.assertFalse(ctrl.is_live_env_enabled())
+                m_act.assert_called_once_with("restart")
+
+            # Failure path: unwritable parent directory returns (False, err) and notifies
+            bad_ctrl = MiniSkydiveController(DummyNotifier())
+            bad_ctrl.ENV_FILE = Path(td) / "nonexistent_file_as_dir" / "miniskydive.env"
+            (Path(td) / "nonexistent_file_as_dir").write_text("blocker", encoding="utf-8")
+            ok_bad, err_bad = bad_ctrl.set_live_mode(True)
+            self.assertFalse(ok_bad)
+            self.assertTrue(err_bad)
+
+            # installed_unit=False reported honestly even when repo dir exists
+            with mock.patch.object(ctrl, "is_installed", return_value=True), \
+                 mock.patch("modules.ops_controller._unit_installed", return_value=False), \
+                 mock.patch("modules.ops_controller._tcp_open", return_value=False):
+                st_no_unit = ctrl.get_status()
+                self.assertTrue(st_no_unit["installed"])
+                self.assertFalse(st_no_unit["installed_unit"])
+                self.assertEqual(st_no_unit["state"], "stopped")
+
+            # SystemOpsController respects SKYDIVE_PORT from miniskydive.env
+            from modules.ops_controller import SystemOpsController
+            sysops = SystemOpsController(DummyNotifier())
+            with mock.patch.object(MiniSkydiveController, "ENV_FILE", ef), \
+                 mock.patch("modules.ops_controller._unit_installed", return_value=True):
+                entries = sysops._service_entries()
+                self.assertTrue(any(u == MiniSkydiveController.SERVICE and "8795" in lbl for u, lbl, _ in entries))
+
+            health = {
+                "state": "idle",
+                "dry_run": True,
+                "model": "qwen4-35b-a3b",
+                "vad_backend": "silero",
+                "asr_mode": "local",
+                "permissions": {"capture_backend": "wayland_screencast", "input_backend": "ydotool"},
+                "tasks_processed": 2,
+                "has_frame": True,
+            }
+            with mock.patch.object(ctrl, "is_installed", return_value=True), \
+                 mock.patch("modules.ops_controller._unit_installed", return_value=True), \
+                 mock.patch.object(ctrl, "is_active", return_value=True), \
+                 mock.patch.object(ctrl, "_http_json", return_value=(200, health)):
+                st = ctrl.get_status()
+                self.assertEqual(st["state"], "serving")
+                self.assertEqual(st["vad_backend"], "silero")
+                self.assertEqual(st["capture_backend"], "wayland_screencast")
+                self.assertTrue(st["dry_run"])
+
+    def test_export_live_env_and_no_private_repo_fallback(self):
+        with tempfile.TemporaryDirectory() as td:
+            ef = Path(td) / "miniskydive.env"
+            ef.write_text("export SKYDIVE_LIVE=0\nSKYDIVE_PORT=8790\n", encoding="utf-8")
+            ctrl = MiniSkydiveController(DummyNotifier())
+            ctrl.ENV_FILE = ef
+            with mock.patch.object(ctrl, "is_active", return_value=False):
+                ok, err = ctrl.set_live_mode(True)
+                self.assertTrue(ok, err)
+                txt = ef.read_text(encoding="utf-8")
+                self.assertEqual(txt.count("SKYDIVE_LIVE="), 1, txt)
+                self.assertIn("SKYDIVE_LIVE=1", txt)
+                self.assertTrue(ctrl.is_live_env_enabled())
+
+        ctrl2 = MiniSkydiveController(DummyNotifier())
+        with mock.patch.dict(os.environ, {"SKYDIVE_REPO_DIR": ""}, clear=False), \
+             mock.patch("modules.ops_controller._unit_installed", return_value=False):
+            self.assertIsNone(ctrl2._repo_dir())
+            self.assertFalse(ctrl2.is_installed())
 
 
 if __name__ == "__main__":

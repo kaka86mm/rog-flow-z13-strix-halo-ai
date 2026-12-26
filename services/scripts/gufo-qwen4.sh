@@ -53,7 +53,7 @@ if [ ! -e /dev/kfd ]; then
   exit 1
 fi
 RENDER_GID=$(stat -c %g /dev/kfd)
-VIDEO_GID=$(stat -c %g /dev/dri/card0 2>/dev/null || stat -c %g /dev/dri/card1 2>/dev/null || getent group video | cut -d: -f3 || stat -c %g /dev/dri/renderD128)
+VIDEO_GID=$(stat -c %g /dev/dri/card0 2>/dev/null || stat -c %g /dev/dri/card1 2>/dev/null || getent group video | cut -d: -f3 || stat -c %g /dev/dri/renderD128 2>/dev/null || true)
 
 mkdir -p "$CACHE_DIR"
 chown "$(id -u):$(id -g)" "$CACHE_DIR" 2>/dev/null || true
@@ -92,6 +92,11 @@ if docker inspect "$CONTAINER" >/dev/null 2>&1; then
   docker rm "$CONTAINER" >/dev/null 2>&1 || true
 fi
 
+EXTRA_GROUPS=(--group-add "$RENDER_GID")
+if [ -n "$VIDEO_GID" ]; then
+  EXTRA_GROUPS+=(--group-add "$VIDEO_GID")
+fi
+
 docker run -d --name "$CONTAINER" \
   --restart unless-stopped \
   --ipc host \
@@ -101,7 +106,7 @@ docker run -d --name "$CONTAINER" \
   -e GPU_MAX_HW_QUEUES=1 \
   -e GUFO_MODELS_DIR=/models \
   --device /dev/kfd --device /dev/dri "${EXTRA_DEVICES[@]}" \
-  --group-add "$RENDER_GID" --group-add "$VIDEO_GID" \
+  "${EXTRA_GROUPS[@]}" \
   --ulimit memlock=-1 \
   -p "${BIND_ADDR}:${PORT}:8080" \
   -v "${MODELS_DIR}:/models:ro" \

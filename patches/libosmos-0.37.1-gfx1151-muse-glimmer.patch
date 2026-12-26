@@ -852,7 +852,7 @@ index 2d51ec39..82dea223 100644
          for (uint32_t j = 0; j < nq; j++)
            merges[n_mrg++] = {stp.out ? stp.out + (uint64_t) (q0 + j) * qs : nullptr, stp.x16, stp.overflow,
 diff --git a/kernels/attn_core_mg16.h b/kernels/attn_core_mg16.h
-index 61832e4b..4ac9722c 100644
+index 61832e4b..33b194d5 100644
 --- a/kernels/attn_core_mg16.h
 +++ b/kernels/attn_core_mg16.h
 @@ -5,6 +5,7 @@
@@ -2436,7 +2436,7 @@ index 61832e4b..4ac9722c 100644
          }
        }
        tasks[n_task++] = tk;
-@@ -2161,6 +3178,486 @@ inline bool run_many(const AttnCoreDesc& d, const AttnStep* steps, uint32_t n_st
+@@ -2161,6 +3178,487 @@ inline bool run_many(const AttnCoreDesc& d, const AttnStep* steps, uint32_t n_st
    return flush();
  }
  
@@ -2843,6 +2843,7 @@ index 61832e4b..4ac9722c 100644
 +  if (fq4_q && (!fq4_sx || !fq4_xsum)) return false;
 +  const Fmt fmt = d.k_rows == ATTN_ROWS_F16 ? Fmt::F16 : d.k_rows == ATTN_ROWS_Q8_0 ? Fmt::Q8_0 : Fmt::Q4_1;
 +  const bool swa = d.window != 0;
++  if (swa && !d.slots) return false;
 +  const uint32_t span = d.gate == ATTN_GATE_HEAD ? d.dv : 1;
 +  const uint32_t psh = d.page_size ? (uint32_t) __builtin_ctz(d.page_size) : 0u;
 +  const uint64_t os = (uint64_t) d.heads * kHead, gs = os / span, nb = os >> 8, ns = nb * 8ull;
@@ -2923,7 +2924,7 @@ index 61832e4b..4ac9722c 100644
  template <Fmt FMT, bool SWA>
  inline bool launch_ctrl_t(const AttnMg16Ctrl& ctrl, uint32_t heads, uint32_t kv_heads, uint32_t window,
                            uint32_t ring_slots, uint32_t psh, uint32_t gate_span, float scale, float* ml, float* po,
-@@ -2193,13 +3690,14 @@ inline bool run_ctrl(const AttnCoreDesc& d, const AttnMg16Ctrl& ctrl, float* scr
+@@ -2193,13 +3691,14 @@ inline bool run_ctrl(const AttnCoreDesc& d, const AttnMg16Ctrl& ctrl, float* scr
                       hipStream_t stream) {
    if (!scratch || d.dk != kHead || d.dv != kHead || !d.kv_heads || d.heads % d.kv_heads ||
        d.heads / d.kv_heads != kTile || d.gate == ATTN_GATE_NONE ||
@@ -2940,7 +2941,7 @@ index 61832e4b..4ac9722c 100644
    const bool swa = d.window != 0;
    if (swa) {
      if (!ctrl.swa_k_slab || !ctrl.swa_v_slab || !ctrl.swa_layer_bytes || (ctrl.max_len > 1u && d.slots < kStep))
-@@ -2213,17 +3711,24 @@ inline bool run_ctrl(const AttnCoreDesc& d, const AttnMg16Ctrl& ctrl, float* scr
+@@ -2213,17 +3712,24 @@ inline bool run_ctrl(const AttnCoreDesc& d, const AttnMg16Ctrl& ctrl, float* scr
    if ((uint64_t) ctrl.n_tok * (uint64_t) ctrl.max_ch > cap_chunks) return false;
    float* ml = scratch;
    float* po = scratch + cap_chunks * d.heads * 2;
@@ -3014,7 +3015,7 @@ index 0cc27d86..e60ae0e4 100644
                                         uint32_t hrow, uint32_t hf, uint32_t chunk_base, uint32_t nc, uint32_t chunk,
                                         const SoftmaxState& st, const f8 o[kCols]) {
 diff --git a/kernels/fq4.hip b/kernels/fq4.hip
-index c4b05e05..fd4f7e8a 100644
+index c4b05e05..7a398d6c 100644
 --- a/kernels/fq4.hip
 +++ b/kernels/fq4.hip
 @@ -109,6 +109,87 @@ __global__ __launch_bounds__(256) void repack_q4k_kernel(const uint8_t* __restri
@@ -3478,17 +3479,17 @@ index c4b05e05..fd4f7e8a 100644
        }
        __syncthreads();
  #pragma unroll
-@@ -885,10 +1069,217 @@ __global__ __launch_bounds__(256) void fq4_wmma_blds_kernel(MultiSpec ms, uint32
+@@ -885,11 +1069,218 @@ __global__ __launch_bounds__(256) void fq4_wmma_blds_kernel(MultiSpec ms, uint32
        if (!full_n && gt >= n_tok) continue;
        float* yt = y + (uint64_t) gt * ys + r0;
  #pragma unroll
 -      for (int j = 0; j < 8; j++) yt[2 * j + hf] = acc[rn][j];
 +      for (int j = 0; j < 8; j++)
 +        yt[2 * j + hf] = SOFTCAP ? apply_softcap_val(acc[rn][j], logit_scale, softcap) : acc[rn][j];
-+    }
-+  }
-+}
-+
+     }
+   }
+ }
+ 
 +#if !defined(__CUDACC__)
 +// Shared full-block (256-col) gs=32 RM=2 sub-block & block macros: reuse one sb[4] sequentially across rm=0 and rm=1
 +// via __builtin_amdgcn_sched_barrier(0) so RM=2 fits in <= 192 VGPRs (8 waves/SIMD, 0 spills, 19.0 KB union LDS),
@@ -3690,18 +3691,18 @@ index c4b05e05..fd4f7e8a 100644
 +#pragma unroll
 +        for (int j = 0; j < 8; j++) yt[2 * j + hf] = a[j];
 +      }
-     }
-   }
- }
++    }
++  }
++}
 +#endif  // !defined(__CUDACC__)
- 
++
  // --- Fused gate + up + SwiGLU directly into Fq4Act (0-ULP with fq4_mat(wg) + fq4_mat(wu) + fq4_swiglu_quant) ---
  
+ template <uint32_t NT>
 @@ -1137,10 +1528,90 @@ __global__ __launch_bounds__(256) void fq4_gate_up_swiglu_wmma(
    }
  }
  
-+#if !defined(__CUDACC__)
 +// --- Contextual draft band tile selector (0 extra host syncs, target always scores full vocab) ---
 +
 +__device__ inline uint32_t float_to_ord(float f) {
@@ -3735,12 +3736,12 @@ index c4b05e05..fd4f7e8a 100644
 +  if (valid) {
 +    const uint32_t tok = tile * kTile + lane16;
 +    for (uint32_t r = 0; r < n_rows; r++) {
-+      const float x = logits[(uint64_t) (row0 + r) * vocab + tok];
-+      if (!isnan(x)) v = fmaxf(v, x);
++      const float x = logits[((uint64_t) row0 + r) * vocab + tok];
++      if (isfinite(x)) v = fmaxf(v, x);
 +    }
 +  }
 +#pragma unroll
-+  for (int o = 8; o > 0; o >>= 1) v = fmaxf(v, __shfl_xor(v, o, 32));
++  for (int o = 8; o > 0; o >>= 1) v = fmaxf(v, osmos_shfl_xor_f(v, o));
 +  if (lane16 == 0u) {
 +    if (tile >= tile_lo && tile < tile_hi) tile_max_buf[tile] = v;
 +    sh_m[t_loc] = (valid && isfinite(v)) ? v : -INFINITY;
@@ -3757,26 +3758,27 @@ index c4b05e05..fd4f7e8a 100644
 +__global__ __launch_bounds__(256) void logits_band_mark_kernel(const float* __restrict__ tile_max_buf,
 +                                                               const uint32_t* __restrict__ gmax_ord_buf,
 +                                                               uint32_t tile_lo, uint32_t tile_hi, uint32_t band_tiles,
-+                                                               float hot_delta, uint64_t* __restrict__ out_bits) {
++                                                               uint32_t n_bands, float hot_delta,
++                                                               uint64_t* __restrict__ out_bits) {
 +  const uint32_t b = blockIdx.x * 256u + threadIdx.x;
-+  const uint32_t t0 = tile_lo + b * band_tiles;
-+  if (t0 >= tile_hi) return;
-+  const uint32_t t1 = (t0 + band_tiles < tile_hi) ? (t0 + band_tiles) : tile_hi;
++  if (b >= n_bands) return;
++  const uint64_t t0 = (uint64_t) tile_lo + (uint64_t) b * band_tiles;
++  if (t0 >= (uint64_t) tile_hi) return;
++  const uint64_t t1 = (t0 + band_tiles < (uint64_t) tile_hi) ? (t0 + band_tiles) : (uint64_t) tile_hi;
 +  const uint32_t gord = *gmax_ord_buf;
 +  const float gmax = gord != 0u ? ord_to_float(gord) : -INFINITY;
-+  const float thresh = (hot_delta > 0.0f && isfinite(gmax)) ? (gmax - hot_delta) : INFINITY;
++  const float thresh = (hot_delta >= 0.0f && isfinite(gmax)) ? (gmax - hot_delta) : INFINITY;
 +  uint32_t best_t = UINT32_MAX;
 +  float best_v = -INFINITY;
-+  for (uint32_t t = t0; t < t1; t++) {
++  for (uint64_t t = t0; t < t1; t++) {
 +    const float v = tile_max_buf[t];
 +    if (isfinite(v)) {
-+      if (best_t == UINT32_MAX || v > best_v) best_v = v, best_t = t;
++      if (best_t == UINT32_MAX || v > best_v) best_v = v, best_t = (uint32_t) t;
 +      if (v >= thresh) atomicOr((unsigned long long*) (out_bits + (t >> 6)), 1ull << (t & 63u));
 +    }
 +  }
 +  if (best_t != UINT32_MAX) atomicOr((unsigned long long*) (out_bits + (best_t >> 6)), 1ull << (best_t & 63u));
 +}
-+#endif
 +
  // 1-pass Split-Wave Gate+Up+SwiGLU (waves 0..3 gate, waves 4..7 up, 64 output rows/CTA, double-buffered FIFO sB,
  // <= 19 KB union LDS, 0 spills, coalesced uint4 epilogue, 0-ULP bit-exact): writes per-32-row wsum to oaxsum_part,
@@ -4188,7 +4190,7 @@ index c4b05e05..fd4f7e8a 100644
    return ok();
  #endif
  }
-@@ -3569,6 +4320,37 @@ extern "C" bool fq4_swiglu_quant(const float* gate, const float* up, uint32_t n,
+@@ -3569,6 +4320,32 @@ extern "C" bool fq4_swiglu_quant(const float* gate, const float* up, uint32_t n,
    return ok();
  }
  
@@ -4196,19 +4198,15 @@ index c4b05e05..fd4f7e8a 100644
 +                                      uint32_t tile_lo, uint32_t tile_hi, uint32_t band_tiles, float hot_delta,
 +                                      float* tile_max_buf, uint32_t* gmax_ord_buf, uint64_t* out_bits,
 +                                      uint32_t out_words, void* stream) {
-+#if defined(__CUDACC__)
-+  (void) logits, (void) vocab, (void) row0, (void) n_rows, (void) tile_lo, (void) tile_hi, (void) band_tiles,
-+      (void) hot_delta, (void) tile_max_buf, (void) gmax_ord_buf, (void) out_bits, (void) out_words, (void) stream;
-+  return false;
-+#else
-+  if (!logits || !vocab || (vocab % kTile) != 0u || !n_rows || !band_tiles || !tile_max_buf || !gmax_ord_buf ||
-+      !out_bits || !std::isfinite(hot_delta) || hot_delta < 0.0f)
++  if (!logits || !vocab || (vocab % kTile) != 0u || !n_rows || (uint64_t) row0 + n_rows > (uint64_t) UINT32_MAX ||
++      !band_tiles || !tile_max_buf || !gmax_ord_buf || !out_bits || !std::isfinite(hot_delta) || hot_delta < 0.0f ||
++      ((uintptr_t) gmax_ord_buf & 3u) != 0u || ((uintptr_t) out_bits & 7u) != 0u)
 +    return false;
 +  const uint32_t total_tiles = vocab / kTile;
 +  const uint32_t need_words = (total_tiles + 63u) / 64u;
 +  if (tile_lo >= tile_hi || tile_hi > total_tiles || out_words < need_words) return false;
 +  const uint32_t span = tile_hi - tile_lo;
-+  const uint32_t n_bands = (span + band_tiles - 1u) / band_tiles;
++  const uint32_t n_bands = (uint32_t) (((uint64_t) span + band_tiles - 1ull) / band_tiles);
 +  const uint32_t max_ctas = (total_tiles + 15u) / 16u;
 +  const uint32_t mark_ctas = (n_bands + 255u) / 256u;
 +  if (!launches::grid_ok(max_ctas) || !launches::grid_ok(mark_ctas)) return false;
@@ -4218,15 +4216,14 @@ index c4b05e05..fd4f7e8a 100644
 +                                                            tile_max_buf, gmax_ord_buf);
 +  if (!ok()) return false;
 +  logits_band_mark_kernel<<<mark_ctas, 256u, 0, st(stream)>>>(tile_max_buf, gmax_ord_buf, tile_lo, tile_hi,
-+                                                              band_tiles, hot_delta, out_bits);
++                                                              band_tiles, n_bands, hot_delta, out_bits);
 +  return ok();
-+#endif
 +}
 +
  extern "C" bool fq4_mat_multi(const Fq4Out* outs, uint32_t n_out, uint32_t cols, const Fq4Act* act, uint32_t n,
                                void* stream) {
    if (!outs || !n_out || n_out > FQ4_JOINT_MAX || !act || !act->q || !act->sx || !act->xsum || !n || !cols ||
-@@ -3681,7 +4463,7 @@ extern "C" bool fq4_gate_up_swiglu(const void* wg, const void* wu, uint32_t rows
+@@ -3681,7 +4458,7 @@ extern "C" bool fq4_gate_up_swiglu(const void* wg, const void* wu, uint32_t rows
    if (out_act->part) {
      const uint64_t tot = (uint64_t) n * ob;
      if (!launches::grid_ok(tot)) return false;
@@ -4235,7 +4232,7 @@ index c4b05e05..fd4f7e8a 100644
        const uint32_t nt_blks = (n + 31u) / 32u;
        if (nt_blks > launches::kMaxGridY) return false;
        fq4_gate_up_swiglu_split<2, 4, 16><<<dim3(ob * 4u, nt_blks), 256, 0, st(stream)>>>(
-@@ -3690,9 +4472,15 @@ extern "C" bool fq4_gate_up_swiglu(const void* wg, const void* wu, uint32_t rows
+@@ -3690,9 +4467,15 @@ extern "C" bool fq4_gate_up_swiglu(const void* wg, const void* wu, uint32_t rows
      } else {
        const uint32_t nt_blks = (n + 63u) / 64u;
        if (nt_blks > launches::kMaxGridY) return false;
@@ -4254,7 +4251,7 @@ index c4b05e05..fd4f7e8a 100644
      }
      if (!ok()) return false;
      sum8_xsum_kernel<<<grid(tot), 256, 0, st(stream)>>>(out_act->part, tot, out_act->xsum);
-@@ -3728,12 +4516,23 @@ extern "C" bool mg_qk_rope_kv_runs(const MgKvRun* runs, uint32_t n_runs, uint32_
+@@ -3728,12 +4511,23 @@ extern "C" bool mg_qk_rope_kv_runs(const MgKvRun* runs, uint32_t n_runs, uint32_
      for (uint32_t i = 0; i < cnt; i++) {
        b.r[i] = runs[at + i];
        if (!b.r[i].q || !b.r[i].k || !b.r[i].v || !b.r[i].k_cache || !b.r[i].v_cache || b.r[i].pos0 < 0) return false;
@@ -4279,7 +4276,7 @@ index c4b05e05..fd4f7e8a 100644
      } else {
        mg_qk_rope_kv_kernel<<<dim3(max_t, heads + kv_heads, cnt), kHalf, 0, st(stream)>>>(
            b, heads, kv_heads, wq, wk, eps, is_swa, freq, kv_fmt, ring_slots, page_shift);
-@@ -3763,9 +4562,12 @@ extern "C" bool mg_qk_rope_kv_ctrl(const MgKvCtrl* ctrl, uint32_t heads, uint32_
+@@ -3763,9 +4557,12 @@ extern "C" bool mg_qk_rope_kv_ctrl(const MgKvCtrl* ctrl, uint32_t heads, uint32_
      while ((1u << page_shift) < page_size) page_shift++;
    }
    const MgInvFreq freq = is_swa ? mg_inv_freq(rope_base) : MgInvFreq{};
@@ -4293,7 +4290,7 @@ index c4b05e05..fd4f7e8a 100644
    } else {
      mg_qk_rope_kv_ctrl_kernel<<<dim3(ctrl->max_tok, heads + kv_heads, ctrl->n_runs), kHalf, 0, st(stream)>>>(
          *ctrl, heads, kv_heads, wq, wk, eps, is_swa, freq, kv_fmt, ring_slots, page_shift);
-@@ -3780,3 +4582,243 @@ extern "C" bool mg_scale_softcap(float* x, uint64_t n, float scale, float cap, v
+@@ -3780,3 +4577,243 @@ extern "C" bool mg_scale_softcap(float* x, uint64_t n, float scale, float cap, v
    scale_softcap_kernel<<<grid(n), kThreads, 0, st(stream)>>>(x, n, scale, cap);
    return ok();
  }
@@ -4329,7 +4326,7 @@ index c4b05e05..fd4f7e8a 100644
 +      !y || (n > 1u && ys < n_tiles * kTile) || ((uintptr_t) w % 16u != 0u) || ((uintptr_t) act->q % 16u != 0u) ||
 +      ((uintptr_t) tile_ids % 4u != 0u))
 +    return false;
-+#if defined(OSMOS_CUDA)
++#if defined(__CUDACC__)
 +  (void) total_rows;
 +  (void) tile_ids;
 +  (void) n_tiles;
@@ -4377,7 +4374,7 @@ index c4b05e05..fd4f7e8a 100644
 +      ((uintptr_t) w % 16u != 0u) || ((uintptr_t) act->q % 16u != 0u) || !std::isfinite(logit_scale) ||
 +      !std::isfinite(softcap) || softcap < 0.0f)
 +    return false;
-+#if !defined(OSMOS_CUDA)
++#if !defined(__CUDACC__)
 +  if (n <= 64u) {
 +    MultiSpec ms{};
 +    ms.n_out = 1u;
@@ -5056,7 +5053,7 @@ index 35e7cba8..e174181b 100644
    hi = __builtin_bit_cast(uint32_t, __hfma2(__hadd2(__builtin_bit_cast(__half2, h1), bias), d2, m2));
  }
 diff --git a/kernels/q4x_dflash.hip b/kernels/q4x_dflash.hip
-index c5081d1f..52767fd5 100644
+index c5081d1f..71063861 100644
 --- a/kernels/q4x_dflash.hip
 +++ b/kernels/q4x_dflash.hip
 @@ -646,10 +646,25 @@ __device__ inline void wave_topk_offer(float& v_top, int32_t& i_top, float& tv,
@@ -5283,7 +5280,7 @@ index c5081d1f..52767fd5 100644
  }
  
  // 1 wave (32 threads) per lane: cooperatively precomputes ph[r] = q8(pred[prev][r]) * hp[j][r] into LDS in 256-float
-@@ -765,11 +876,458 @@ __device__ __forceinline__ void q4k_sub(const uint4& hdr, uint32_t g, float& d_o
+@@ -765,11 +876,459 @@ __device__ __forceinline__ void q4k_sub(const uint4& hdr, uint32_t g, float& d_o
    ndm_out = -quant::mul(quant::f16(dd >> 16), (float) mn);
  }
  
@@ -5310,6 +5307,7 @@ index c5081d1f..52767fd5 100644
 +  return (float) (mix(seed ^ mix(position)) >> 40) * 0x1p-24f;
 +}
 +
++static_assert(Q4X_DF_TOPK <= 16u, "512T 16-warp kernels require Q4X_DF_TOPK <= 16");
 +// HIP 16-warp (512-thread) coalesced candidate selector: 1 warp per candidate (k <= 16) bursts succ[cand] chunks
 +// into LDS in parallel while threads 0..255 build ph[0..255], then lane 0 accumulates in exact ascending i=0..rank-1
 +// order (0-ULP bit-exact). HAS_SAMP stores sorting/sampling scratch in LDS to eliminate all VGPR spills.
@@ -5746,7 +5744,7 @@ index c5081d1f..52767fd5 100644
      const float* __restrict__ val, const int32_t* __restrict__ idx, uint32_t rows, uint32_t k,
      const float* __restrict__ hp, uint32_t rank, const uint8_t* __restrict__ pred, const uint8_t* __restrict__ succ,
      uint32_t vocab, const int32_t* __restrict__ anchors, int32_t anchor0, float post_softcap,
-@@ -904,6 +1462,7 @@ __global__ __launch_bounds__(512) void select_lanes_kernel(
+@@ -904,6 +1463,7 @@ __global__ __launch_bounds__(512) void select_lanes_kernel(
      prev = sh_pick;
    }
  }
@@ -5754,7 +5752,7 @@ index c5081d1f..52767fd5 100644
  
  template <bool X16, bool SKIP_ANCHOR>
  bool launch_conv_add_rms(uint32_t blocks, bool narrow, const float* x, uint32_t total, uint32_t out_rows,
-@@ -1146,26 +1705,47 @@ extern "C" bool q4x_df_topk(const float* logits, uint32_t rows, uint32_t vocab,
+@@ -1146,64 +1706,143 @@ extern "C" bool q4x_df_topk(const float* logits, uint32_t rows, uint32_t vocab,
                              void* stream) {
    if (!logits || !val || !idx || !rows || !k || k > Q4X_DF_TOPK || vocab < k || vocab > (uint32_t) INT32_MAX)
      return false;
@@ -5809,9 +5807,10 @@ index c5081d1f..52767fd5 100644
  extern "C" bool q4x_df_select(const float* val, const int32_t* idx, uint32_t rows, uint32_t k, const float* hp,
                                uint32_t rank, const void* pred, const void* succ, uint32_t vocab, int32_t anchor,
                                float post_softcap, int32_t* path, void* stream) {
-@@ -1173,37 +1753,93 @@ extern "C" bool q4x_df_select(const float* val, const int32_t* idx, uint32_t row
+   if (!val || !idx || !hp || !pred || !succ || !path || !rows || !k || k > Q4X_DF_TOPK || !rank ||
        rank % Q4X_KV_BLOCK || !vocab || anchor < 0 || (uint32_t) anchor >= vocab || !std::isfinite(post_softcap) ||
-       !(post_softcap >= 0.0f))
+-      !(post_softcap >= 0.0f))
++      !(post_softcap >= 0.0f) || ((uintptr_t) pred & 1u) || ((uintptr_t) succ & 1u))
      return false;
 -  select_lanes_kernel<kCbQ8><<<1, 512, 0, st(stream)>>>(val, idx, rows, k, hp, rank, (const uint8_t*) pred,
 -                                                        (const uint8_t*) succ, vocab, nullptr, anchor, post_softcap,
@@ -5839,7 +5838,10 @@ index c5081d1f..52767fd5 100644
 +                                         const Q4xDfSamp* samp, int32_t* path, float* sel_prob, void* stream) {
    if (!val || !idx || !hp || !pred || !succ || !anchors || !path || !lanes || !rows_per_lane || !k ||
        k > Q4X_DF_TOPK || !rank || rank % Q4X_KV_BLOCK || !vocab || !std::isfinite(post_softcap) ||
-       !(post_softcap >= 0.0f))
+-      !(post_softcap >= 0.0f))
++      !(post_softcap >= 0.0f) ||
++      (cb_type == QTYPE_Q4_K ? (((uintptr_t) pred & 15u) || ((uintptr_t) succ & 3u))
++                             : (((uintptr_t) pred & 1u) || ((uintptr_t) succ & 1u))))
      return false;
 +#if defined(__CUDACC__)
 +  (void) sel_prob;
@@ -5919,7 +5921,7 @@ index c5081d1f..52767fd5 100644
  extern "C" bool q4x_df_select_lanes(const float* val, const int32_t* idx, uint32_t lanes, uint32_t rows_per_lane,
                                      uint32_t k, const float* hp, uint32_t rank, const void* pred, const void* succ,
                                      uint32_t vocab, const int32_t* anchors, float post_softcap, int32_t* path,
-@@ -1211,3 +1847,34 @@ extern "C" bool q4x_df_select_lanes(const float* val, const int32_t* idx, uint32
+@@ -1211,3 +1850,36 @@ extern "C" bool q4x_df_select_lanes(const float* val, const int32_t* idx, uint32
    return q4x_df_select_lanes_typed(val, idx, lanes, rows_per_lane, k, hp, rank, QTYPE_Q8_0, pred, succ, vocab, anchors,
                                     post_softcap, path, stream);
  }
@@ -5934,7 +5936,9 @@ index c5081d1f..52767fd5 100644
 +#else
 +  if (!val || !idx || !hp || !pred || !succ || !scores || !rows || rows > launches::kMaxGridY || !k ||
 +      k > Q4X_DF_TOPK || !rank || rank % Q4X_KV_BLOCK || !vocab || !std::isfinite(post_softcap) ||
-+      !(post_softcap >= 0.0f) || ((uintptr_t) pred & 1u) || ((uintptr_t) succ & 1u))
++      !(post_softcap >= 0.0f) ||
++      (cb_type == QTYPE_Q4_K ? (((uintptr_t) pred & 15u) || ((uintptr_t) succ & 3u))
++                             : (((uintptr_t) pred & 1u) || ((uintptr_t) succ & 1u))))
 +    return false;
 +  const bool is_q4k = (cb_type == QTYPE_Q4_K && (rank % QTYPE_Q4_K_VALUES) == 0u);
 +  if (cb_type != QTYPE_Q8_0 && cb_type != QTYPE_BF16 && !is_q4k) return false;
@@ -6036,7 +6040,7 @@ index f55c2fe3..7ddfb36c 100644
      static_assert(N == 2 || N == 4, "a run within one group");
      const int g = k / 4, h = g / 4, r = g % 4, l0 = (k % 4) * kChunk;
 diff --git a/kernels/vit.hip b/kernels/vit.hip
-index 466845be..6ec2e4f9 100644
+index 466845be..59c43d29 100644
 --- a/kernels/vit.hip
 +++ b/kernels/vit.hip
 @@ -80,9 +80,18 @@ __global__ void layernorm_kernel(const float* __restrict__ x, uint32_t n, uint32
@@ -7032,7 +7036,7 @@ index 466845be..6ec2e4f9 100644
 +  const dim3 g((rows + kBm - 1) / kBm, (n + kBn - 1) / kBn);
 +  switch (type) {
 +    case quant::kBF16:
-+      if (cols % 128u || cols < 2048u || cols == 2048u || cols == 7680u || cols % (128u * 9u) == 0u) return false;
++      if (cols % 128u || cols <= 2048u || cols == 7680u || cols % (128u * 9u) == 0u) return false;
 +      down_dual_residual_kernel<quant::kBF16, mm::Shape<128, 8, 8>><<<g, 256, 0, st(stream)>>>(
 +          (const uint8_t*) w, rows, cols, (const _Float16*) x16, (const _Float16*) x16_lo, n, b, row_scale, h);
 +      return ok();
@@ -8451,7 +8455,7 @@ index 8c1ee0d1..5d3c9930 100644
 +  return true;
 +}
 diff --git a/src/mg/hip_mg_draft_make.c b/src/mg/hip_mg_draft_make.c
-index 0ce08f69..9832cf3d 100644
+index 0ce08f69..af1f8916 100644
 --- a/src/mg/hip_mg_draft_make.c
 +++ b/src/mg/hip_mg_draft_make.c
 @@ -1,10 +1,14 @@
@@ -8479,7 +8483,7 @@ index 0ce08f69..9832cf3d 100644
    *gw_out = gw;
    *scratch_out = df_buffers_scratch_bytes(&gw, f->max_tokens, f->max_ctx, f->df_ring);
    return *scratch_out > 0 || osmos_fail(err, "mg: invalid drafter buffer geometry");
-@@ -118,22 +123,185 @@ static bool repack_df_weights(MgForward *f, const Q4xDflash *df, char *err)
+@@ -118,22 +123,187 @@ static bool repack_df_weights(MgForward *f, const Q4xDflash *df, char *err)
    return true;
  }
  
@@ -8612,6 +8616,7 @@ index 0ce08f69..9832cf3d 100644
 -                             f->scratch_bytes, &f->taps, &f->df_pin_overflow, &f->df_overflow, &f->df_ovf, &f->d, err);
 +
 +  /* Dynamic session-aware + contextual band draft lm_head tile shortlist for FQ4 output head (0-ULP target parity) */
++#ifndef OSMOS_CUDA_HIP_RUNTIME_API_H
 +  const uint32_t V = (uint32_t)f->w->geo.n_vocab;
 +  if (mg_fq4(f, f->w->output) && !(V % FQ4_TILE_ROWS) && V >= 32768u && df_env_bool("OSMOS_DF_SHORTLIST", true))
 +  {
@@ -8628,7 +8633,7 @@ index 0ce08f69..9832cf3d 100644
 +    }
 +    float band_delta = 8.0f;
 +    const char *bd = getenv("OSMOS_DF_BAND_DELTA");
-+    if (bd && bd[0])
++    if (bd && ((bd[0] >= '0' && bd[0] <= '9') || bd[0] == '.'))
 +    {
 +      errno = 0;
 +      char *end = NULL;
@@ -8649,7 +8654,7 @@ index 0ce08f69..9832cf3d 100644
 +    base_rows = (base_rows + FQ4_TILE_ROWS - 1u) & ~(uint32_t)(FQ4_TILE_ROWS - 1u);
 +    if (base_rows > V)
 +      base_rows = V;
-+    if (base_rows < V)
++    if (base_rows / FQ4_TILE_ROWS < (total_tiles * 93u) / 100u)
 +    {
 +      if (!mg_mapped(&f->bufs, &f->df_pin_tile_ids, &f->df_tile_ids, (uint64_t)total_tiles * sizeof(uint32_t)))
 +        return gpu_fail_alloc(f->ledger, err, "mapped host memory refused (drafter shortlist)");
@@ -8673,6 +8678,7 @@ index 0ce08f69..9832cf3d 100644
 +      f->df_shortlist_on = true;
 +    }
 +  }
++#endif
 +  return true;
  }
 diff --git a/src/mg/hip_mg_layer.c b/src/mg/hip_mg_layer.c
@@ -9438,7 +9444,7 @@ index a1db4327..6e9ca1b8 100644
  
  bool mg_mat_fq4_or_fb(MgForward *f, const GgufTensor *t, uint32_t rows, uint32_t cols, const float *x,
 diff --git a/src/mg/hip_mg_seq.c b/src/mg/hip_mg_seq.c
-index b1914f58..c33c80c4 100644
+index b1914f58..2599a0d5 100644
 --- a/src/mg/hip_mg_seq.c
 +++ b/src/mg/hip_mg_seq.c
 @@ -1,5 +1,6 @@
@@ -9506,17 +9512,36 @@ index b1914f58..c33c80c4 100644
    gpu_bufs_free(&s->bufs);
    free(s);
  }
-@@ -94,6 +129,9 @@ bool mg_seq_rollback(MgSeq *s, uint32_t n)
+@@ -85,6 +120,16 @@ bool mg_seq_draft_ready(const MgSeq *s)
+   return !s->f->df || (s->df.pos == s->pos && !df_ovf_is_poisoned(&s->f->df_ovf_trk, s->df.seed_gen));
+ }
+ 
++void mg_seq_ctx_clear(MgSeq *s)
++{
++  if (!s)
++    return;
++  if (s->ctx_bits)
++    memset(s->ctx_bits, 0, (size_t)s->shortlist_words * sizeof(uint64_t));
++  s->has_ctx = false;
++  s->ctx_gen++;
++}
++
+ bool mg_seq_rollback(MgSeq *s, uint32_t n)
+ {
+   if (!s || s->broken || n > mg_seq_reach(s))
+@@ -94,6 +139,11 @@ bool mg_seq_rollback(MgSeq *s, uint32_t n)
    if (!mg_drain_if_busy(s->f))
      return s->broken = true, false;
    s->pos -= (int32_t)n, s->back -= n;
 +  s->step_is_tree = false;
++  if (s->pos <= s->step_pos0 && s->has_ctx)
++    mg_seq_ctx_clear(s);
 +  if (s->prompt_end > (uint32_t)s->pos)
 +    s->prompt_end = 0u;
    if (s->f->kv_pool)
      kv_pool_trim(s->f->kv_pool, &s->kv, (uint64_t)s->pos);
    if (s->f->df)
-@@ -101,6 +139,66 @@ bool mg_seq_rollback(MgSeq *s, uint32_t n)
+@@ -101,6 +151,69 @@ bool mg_seq_rollback(MgSeq *s, uint32_t n)
    return true;
  }
  
@@ -9577,13 +9602,16 @@ index b1914f58..c33c80c4 100644
 +  }
 +  if (f->df)
 +    df_cursor_rewind(&s->df, f->df_ring, s->step_pos0 + 1, ++f->df_gen);
++  if (f->df_shortlist_on && s->shortlist_bits)
++    for (uint32_t i = 1u; i < keep; i++)
++      mg_seq_shortlist_add(s, s->step_tree_tok[path[i]]);
 +  return true;
 +}
 +
  void mg_seq_fail(MgSeq *s)
  {
    if (s)
-@@ -117,8 +215,10 @@ bool mg_seq_reset(MgSeq *s, char err[OSMOS_ERR])
+@@ -117,8 +230,10 @@ bool mg_seq_reset(MgSeq *s, char err[OSMOS_ERR])
    if (s->f->kv_pool)
      kv_pool_release(s->f->kv_pool, &s->kv);
    s->pos = 0, s->back = 0, s->prompt_end = 0, s->broken = false;
@@ -9596,10 +9624,14 @@ index b1914f58..c33c80c4 100644
    return true;
  }
 diff --git a/src/mg/hip_mg_state.c b/src/mg/hip_mg_state.c
-index b7368e69..745b10bb 100644
+index b7368e69..cf8694c1 100644
 --- a/src/mg/hip_mg_state.c
 +++ b/src/mg/hip_mg_state.c
-@@ -118,9 +118,11 @@ static void mg_s_commit(void *seq, const void *head, bool is_mark)
+@@ -114,13 +114,16 @@ static int mg_s_parts(const void *seq, const void *head, bool is_mark, bool for_
+ 
+ static void mg_s_commit(void *seq, const void *head, bool is_mark)
+ {
+-  (void)is_mark;
    MgSeq *s = seq;
    const MgStateHeader *h = head;
    s->f->st_busy = false;
@@ -9609,11 +9641,13 @@ index b7368e69..745b10bb 100644
      df_cursor_reset(&s->df, s->pos, ++s->f->df_gen);
 +  if (!is_mark && s->shortlist_bits)
 +    mg_seq_shortlist_init(s);
++  else if (is_mark)
++    mg_seq_ctx_clear(s);
  }
  
  static StateSeqOps mg_s_ops(const MgSeq *s)
 diff --git a/src/mg/hip_mg_step.c b/src/mg/hip_mg_step.c
-index 669a5794..1c706bdc 100644
+index 669a5794..1570c5c7 100644
 --- a/src/mg/hip_mg_step.c
 +++ b/src/mg/hip_mg_step.c
 @@ -1,5 +1,6 @@
@@ -9760,7 +9794,7 @@ index 669a5794..1c706bdc 100644
    const bool drained = gpu_stream_wait(f->wait_ev, f->st, n <= MG_SPIN_WAIT_TOKENS);
    if (drained)
      f->st_busy = false;
-@@ -406,8 +442,24 @@ static bool step_impl(MgForward *f, MgSeq *const *seqs, const uint32_t *lens, ui
+@@ -406,8 +442,28 @@ static bool step_impl(MgForward *f, MgSeq *const *seqs, const uint32_t *lens, ui
    {
      MgSeq *s = run[r].s;
      s->step_pos0 = s->pos, s->step_t0 = run[r].off, s->step_n = run[r].len, s->step_id = f->steps;
@@ -9781,11 +9815,15 @@ index 669a5794..1c706bdc 100644
 +        s->has_ctx = true;
 +        s->ctx_gen++;
 +      }
++      else if (s->has_ctx)
++      {
++        mg_seq_ctx_clear(s);
++      }
 +    }
    }
    return true;
  }
-@@ -415,13 +467,44 @@ static bool step_impl(MgForward *f, MgSeq *const *seqs, const uint32_t *lens, ui
+@@ -415,13 +471,47 @@ static bool step_impl(MgForward *f, MgSeq *const *seqs, const uint32_t *lens, ui
  bool mg_step_runs(MgForward *f, MgSeq *const *seqs, const uint32_t *lens, uint32_t runs, const int32_t *tokens,
                    char err[OSMOS_ERR])
  {
@@ -9828,11 +9866,14 @@ index 669a5794..1c706bdc 100644
 +    memcpy(at.anc[i], at.anc[p], d);
 +    at.anc[i][d] = (uint8_t)i;
 +  }
-+  return step_impl(f, &s, &n_nodes, 1, tokens, NULL, 0, 0, &at, err);
++  if (!step_impl(f, &s, &n_nodes, 1, tokens, NULL, 0, 0, &at, err))
++    return false;
++  memcpy(s->step_tree_tok, tokens, n_nodes * sizeof(int32_t));
++  return true;
  }
  
  bool mg_step(MgForward *f, MgSeq *s, const int32_t *tokens, uint32_t n, uint32_t rows, char err[OSMOS_ERR])
-@@ -438,7 +521,7 @@ bool mg_step(MgForward *f, MgSeq *s, const int32_t *tokens, uint32_t n, uint32_t
+@@ -438,7 +528,7 @@ bool mg_step(MgForward *f, MgSeq *s, const int32_t *tokens, uint32_t n, uint32_t
    const uint32_t V = (uint32_t)f->w->geo.n_vocab;
    if (!kept_ensure_pin_logits(&f->bufs, f->ledger, &f->pin_logits, &f->fixed_bytes, f->logit_rows, V, err))
      return false;
@@ -9842,7 +9883,7 @@ index 669a5794..1c706bdc 100644
    return kept_copy_host_logits(f->pin_logits, f->logits, rows, V, err);
  }
 diff --git a/src/mg/mg_impl.h b/src/mg/mg_impl.h
-index f361fb2c..822d1ffc 100644
+index f361fb2c..c006f7fe 100644
 --- a/src/mg/mg_impl.h
 +++ b/src/mg/mg_impl.h
 @@ -157,7 +157,10 @@ struct MgForward
@@ -9882,10 +9923,11 @@ index f361fb2c..822d1ffc 100644
      double dec_wall_s, read_wall_s, seed_wall_s, draft_wall_s;
      double part_s[MG_PARTS];
    } pf;
-@@ -202,8 +217,15 @@ struct MgSeq
+@@ -202,8 +217,16 @@ struct MgSeq
    int32_t step_pos0;
    uint32_t step_n, step_t0;
    uint64_t step_id;
++  int32_t step_tree_tok[ATTN_TREE_MAX];
 +  bool step_is_tree;
    float *dk[Q4X_DFLASH_MAX_LAYERS], *dv[Q4X_DFLASH_MAX_LAYERS];
    DfCursor df;
@@ -9898,7 +9940,7 @@ index f361fb2c..822d1ffc 100644
  };
  
  typedef struct MgRun
-@@ -274,6 +296,10 @@ static inline bool mg_part(MgForward *f, int k, double *t)
+@@ -274,6 +297,10 @@ static inline bool mg_part(MgForward *f, int k, double *t)
    return ok;
  }
  
@@ -9909,7 +9951,7 @@ index f361fb2c..822d1ffc 100644
  /* hip_mg_bufs.c */
  bool mg_alloc(GpuBufs *b, void *p, uint64_t bytes);
  bool mg_pinned(GpuBufs *b, void *p, uint64_t bytes);
-@@ -297,10 +323,27 @@ bool mg_adapt(MgForward *f, OsmosAdapterSite site, int layer, float *y, uint32_t
+@@ -297,10 +324,28 @@ bool mg_adapt(MgForward *f, OsmosAdapterSite site, int layer, float *y, uint32_t
  
  /* hip_mg_layer.c */
  bool mg_layer(MgForward *f, const MgRun *run, uint32_t runs, uint32_t n, int l, bool fuse_out, bool head_x16,
@@ -9919,6 +9961,7 @@ index f361fb2c..822d1ffc 100644
  /* hip_mg_seq.c */
  bool mg_drain_if_busy(MgForward *f);
 +void mg_seq_shortlist_init(MgSeq *s);
++void mg_seq_ctx_clear(MgSeq *s);
 +static inline void mg_seq_shortlist_add(MgSeq *s, int32_t tok)
 +{
 +  if (!s || !s->shortlist_bits || tok < 0)
@@ -12592,7 +12635,7 @@ index 4af44a27..172b554f 100644
 +    NULL,
  };
 diff --git a/src/run/hip_engine_mg.c b/src/run/hip_engine_mg.c
-index 82f8edfb..15214b85 100644
+index 82f8edfb..ce65c279 100644
 --- a/src/run/hip_engine_mg.c
 +++ b/src/run/hip_engine_mg.c
 @@ -1,8 +1,11 @@
@@ -12636,10 +12679,11 @@ index 82f8edfb..15214b85 100644
    return e;
  }
  
-@@ -212,16 +219,91 @@ static bool s_seed_all(void *p, OsmosSeq *const *seqs, const int32_t *from, cons
+@@ -212,16 +219,106 @@ static bool s_seed_all(void *p, OsmosSeq *const *seqs, const int32_t *from, cons
    return true;
  }
  
++#ifndef OSMOS_CUDA_HIP_RUNTIME_API_H
 +static bool s_draft_all_samp(void *p, OsmosSeq *const *seqs, const int32_t *y, const OsmosSampling *const *samp,
 +                             const uint64_t *pos0, uint32_t n, float conf_min, float cum_min,
 +                             int32_t (*drafts)[OSMOS_MAX_BLOCK], float (*conf)[OSMOS_MAX_BLOCK], int *counts,
@@ -12681,12 +12725,26 @@ index 82f8edfb..15214b85 100644
 +  }
 +  return true;
 +}
++#endif
 +
  static bool s_draft_all(void *p, OsmosSeq *const *seqs, const int32_t *y, uint32_t n, float conf_min, float cum_min,
                          int32_t (*drafts)[OSMOS_MAX_BLOCK], float (*conf)[OSMOS_MAX_BLOCK], int *counts,
                          char err[OSMOS_ERR])
 +{
++#ifdef OSMOS_CUDA_HIP_RUNTIME_API_H
++  Eng *e = p;
++  if (!e->df)
++  {
++    for (uint32_t i = 0; i < n; i++)
++      counts[i] = 0;
++    return true;
++  }
++  OSMOS_DRAFT_BATCH(MgSeq, MG_DRAFT_LANES, mg_dflash_draft_all, e->f, e_block(p), seqs, y, n, conf_min, cum_min,
++                    drafts, conf, counts, &e->draft_passes, err);
++  return true;
++#else
 +  return s_draft_all_samp(p, seqs, y, NULL, NULL, n, conf_min, cum_min, drafts, conf, counts, err);
++#endif
 +}
 +
 +#ifndef OSMOS_CUDA_HIP_RUNTIME_API_H
@@ -12730,13 +12788,17 @@ index 82f8edfb..15214b85 100644
  static bool e_calib_register(const void *p, struct OsmosCalibTap *tap, char err[OSMOS_ERR])
  {
    return mg_calib_register(fwd(p), tap, err);
-@@ -281,6 +363,17 @@ const OsmosFamily osmos_mg = {
+@@ -281,6 +378,21 @@ const OsmosFamily osmos_mg = {
      e_seed_window,
      e_calib_register,
      e_tap,
 +    NULL, /* can_mark_back */
 +    NULL, /* mark_save_back */
++#ifdef OSMOS_CUDA_HIP_RUNTIME_API_H
++    NULL,
++#else
 +    s_draft_all_samp,
++#endif
 +    NULL, /* seq_draft_cap */
 +#ifdef OSMOS_CUDA_HIP_RUNTIME_API_H
 +    NULL,
@@ -13083,7 +13145,7 @@ index 37d5913f..dcf39fe6 100644
      {
        const MmprojLayer *s = &m->layer[i];
 diff --git a/src/vision/hip_vision_muse.c b/src/vision/hip_vision_muse.c
-index 06192681..e366828c 100644
+index 06192681..0a5da3a1 100644
 --- a/src/vision/hip_vision_muse.c
 +++ b/src/vision/hip_vision_muse.c
 @@ -115,17 +115,37 @@ static bool block_muse(OsmosVision *v, const VitLayer *L, uint32_t layer_idx, ui
@@ -13175,7 +13237,7 @@ index 06192681..e366828c 100644
 +  }
 +  if ((L->down_type == QTYPE_Q4_1 && e % VIT_TILE == 0u && L->down_cols % 64u == 0u) ||
 +      (L->down_type == QTYPE_Q8_0 && e % VIT_TILE == 0u && L->down_cols % 128u == 0u) ||
-+      (L->down_type == QTYPE_BF16 && e % VIT_TILE == 0u && L->down_cols >= 2048u && L->down_cols % 128u == 0u &&
++      (L->down_type == QTYPE_BF16 && e % VIT_TILE == 0u && L->down_cols > 2048u && L->down_cols % 128u == 0u &&
 +       L->down_cols != 2048u && L->down_cols != 7680u && L->down_cols % 1152u != 0u))
 +    RUN(vit_down_residual_typed(L->down_type, L->down_w, e, L->down_cols, v->x16, v->x16_lo, n, L->down_b, NULL, v->h,
 +                                v->stream),
@@ -13213,7 +13275,7 @@ index bc646c31..3fe8948e 100644
      return NULL;
    Mmproj *m = calloc(1, sizeof *m);
 diff --git a/tests/gpu/test_fq4_gpu.hip b/tests/gpu/test_fq4_gpu.hip
-index bd110a4e..92f8db12 100644
+index bd110a4e..caa8a317 100644
 --- a/tests/gpu/test_fq4_gpu.hip
 +++ b/tests/gpu/test_fq4_gpu.hip
 @@ -17,6 +17,8 @@ extern "C" {
@@ -13335,7 +13397,7 @@ index bd110a4e..92f8db12 100644
  
    // 3) Fused Gate+Up+SwiGLU TMA-WS (part != NULL) + canary check
    std::vector<int8_t> qgot((size_t) CAP * R, (int8_t) 0x5A);
-@@ -825,6 +863,499 @@ static void test_fq4_tma_ws_large_prefill() {
+@@ -825,6 +863,532 @@ static void test_fq4_tma_ws_large_prefill() {
          hipFree(dosx2) == hipSuccess && hipFree(doxs2) == hipSuccess && hipFree(dpart) == hipSuccess);
  }
  
@@ -13814,12 +13876,45 @@ index bd110a4e..92f8db12 100644
 +  CHECK(hipMemcpy(&hbits, dbits, 8, hipMemcpyDeviceToHost) == hipSuccess);
 +  CHECK(bit(10) == 1 && bit(50) == 1 && bit(44) == 0 && bit(31) == 0 && bit(27) == 0 && bit(24) == 1);
 +
-+  // Validation guards
++  // Validation guards (incl. row0+n_rows overflow & atomic alignment)
 +  CHECK(!fq4_logits_band_tiles(nullptr, V, 0u, 1u, 8u, 56u, 16u, 14.0f, dtmax, dgmax, dbits, WORDS, nullptr));
 +  CHECK(!fq4_logits_band_tiles(dlog, V + 1u, 0u, 1u, 8u, 56u, 16u, 14.0f, dtmax, dgmax, dbits, WORDS, nullptr));
 +  CHECK(!fq4_logits_band_tiles(dlog, V, 0u, 1u, 56u, 56u, 16u, 14.0f, dtmax, dgmax, dbits, WORDS, nullptr));
 +  CHECK(!fq4_logits_band_tiles(dlog, V, 0u, 1u, 8u, 56u, 0u, 14.0f, dtmax, dgmax, dbits, WORDS, nullptr));
 +  CHECK(!fq4_logits_band_tiles(dlog, V, 0u, 1u, 8u, 56u, 16u, -1.0f, dtmax, dgmax, dbits, WORDS, nullptr));
++  CHECK(!fq4_logits_band_tiles(dlog, V, UINT32_MAX, 2u, 8u, 56u, 16u, 14.0f, dtmax, dgmax, dbits, WORDS, nullptr));
++  CHECK(!fq4_logits_band_tiles(dlog, V, 0u, 1u, 8u, 56u, 16u, 14.0f, dtmax, (uint32_t*) ((uint8_t*) dgmax + 2u),
++                               dbits, WORDS, nullptr));
++  CHECK(!fq4_logits_band_tiles(dlog, V, 0u, 1u, 8u, 56u, 16u, 14.0f, dtmax, dgmax,
++                               (uint64_t*) ((uint8_t*) dbits + 4u), WORDS, nullptr));
++
++  // Huge band_tiles (must not wrap 32-bit b * band_tiles across 256 threads in CTA)
++  CHECK(fq4_logits_band_tiles(dlog, V, 5u, 1u, 8u, 56u, 0x80000000u - 4u, 14.0f, dtmax, dgmax, dbits, WORDS, nullptr));
++  CHECK(hipMemcpy(&hbits, dbits, 8, hipMemcpyDeviceToHost) == hipSuccess);
++  CHECK(bit(10) == 1 && (hbits & ((1ull << 8) - 1ull)) == 0ull && (hbits >> 56) == 0ull);
++
++  // +INFINITY mixed with finite values in same tile must not hide finite peak; exact tie at hot_delta == 0.0f marked
++  {
++    std::vector<float> hmix(V, -10.0f);
++    hmix[12u * 16u + 0u] = std::numeric_limits<float>::infinity();
++    hmix[12u * 16u + 5u] = 5.0f;
++    hmix[20u * 16u + 2u] = 5.0f;  // exact tie with tile 12 in same band [8,24)
++    CHECK(hipMemcpy(dlog, hmix.data(), hmix.size() * 4, hipMemcpyHostToDevice) == hipSuccess);
++    CHECK(fq4_logits_band_tiles(dlog, V, 0u, 1u, 8u, 56u, 16u, 0.0f, dtmax, dgmax, dbits, WORDS, nullptr));
++    CHECK(hipMemcpy(&hbits, dbits, 8, hipMemcpyDeviceToHost) == hipSuccess);
++    CHECK(bit(12) == 1 && bit(20) == 1);
++  }
++
++  // All-negative finite logits incl. -FLT_MAX and -0.0f
++  {
++    std::vector<float> hneg(V, -std::numeric_limits<float>::max());
++    hneg[10u * 16u + 1u] = -0.0f;
++    hneg[30u * 16u + 2u] = -0.0f;
++    CHECK(hipMemcpy(dlog, hneg.data(), hneg.size() * 4, hipMemcpyHostToDevice) == hipSuccess);
++    CHECK(fq4_logits_band_tiles(dlog, V, 0u, 1u, 8u, 56u, 16u, 0.0f, dtmax, dgmax, dbits, WORDS, nullptr));
++    CHECK(hipMemcpy(&hbits, dbits, 8, hipMemcpyDeviceToHost) == hipSuccess);
++    CHECK(bit(10) == 1 && bit(30) == 1 && bit(40) == 1);
++  }
 +
 +  // All-NaN slice leaves out_bits == 0 cleanly
 +  std::vector<float> hnan(V, std::numeric_limits<float>::quiet_NaN());
@@ -13835,21 +13930,23 @@ index bd110a4e..92f8db12 100644
  int main() {
    std::printf("[test_fq4_gpu] start\n");
    int devices = 0;
-@@ -835,6 +1366,12 @@ int main() {
+@@ -835,6 +1399,14 @@ int main() {
    test_q4_1();
    test_fq4_w4a8_invariance();
    test_fq4_tma_ws_large_prefill();
 +  test_fq4_mat_softcap();
 +  test_fq4_rms_x16_parity();
 +  test_meta_int4_repack_and_embed();
++#if !defined(__CUDACC__)
 +  test_dflash_select_samp();
++#endif
 +  test_fq4_mat_tiles_and_conv_quant();
 +  test_fq4_logits_band_tiles();
    test_mg_qk_rope_kv_fast();
    test_scale_softcap();
    test_nan_subnormal_and_guards();
 diff --git a/tests/gpu/test_mg_attn_gpu.hip b/tests/gpu/test_mg_attn_gpu.hip
-index fa0c0693..bccc4612 100644
+index fa0c0693..842627f3 100644
 --- a/tests/gpu/test_mg_attn_gpu.hip
 +++ b/tests/gpu/test_mg_attn_gpu.hip
 @@ -175,7 +175,7 @@ static void test_mode(bool is_swa, AttnRows fmt, uint32_t total_len, uint32_t wi
@@ -13861,7 +13958,7 @@ index fa0c0693..bccc4612 100644
    const uint64_t sb = attn_core_scratch(&desc);
    void* dscr = nullptr;
    CHECK(hipMalloc(&dscr, sb) == hipSuccess);
-@@ -341,6 +341,623 @@ static void test_mode(bool is_swa, AttnRows fmt, uint32_t total_len, uint32_t wi
+@@ -341,6 +341,653 @@ static void test_mode(bool is_swa, AttnRows fmt, uint32_t total_len, uint32_t wi
    if (dpages) CHECK(hipFree(dpages) == hipSuccess);
  }
  
@@ -14471,6 +14568,36 @@ index fa0c0693..bccc4612 100644
 +  }
 +  std::printf("    NW=8 (kN=7/20), depth=15 keep=16 compact (node 31), Global Q8_0 pos0=4092 + FQ4: 0-ULP EXACT\n");
 +
++  // Guard: SWA tree attention with slots == 0 must fail closed (never execute % 0u on GPU)
++  {
++    AttnCoreDesc bad_swa = d;
++    bad_swa.window = 192u, bad_swa.slots = 0u, bad_swa.k_rows = ATTN_ROWS_F16, bad_swa.v_rows = ATTN_ROWS_F16;
++    const uint64_t bsb = attn_core_scratch(&bad_swa);
++    if (bsb > 0) {
++      void* bdscr = nullptr;
++      CHECK(hipMalloc(&bdscr, bsb) == hipSuccess);
++      char berr[256] = "";
++      AttnCore* bcore = attn_core_create(&bad_swa, bdscr, bsb, berr);
++      if (bcore) {
++        AttnTree bt{};
++        bt.n_nodes = 1u;
++        AttnStep bs = {};
++        bs.q = dq;
++        bs.n_tok = 1u;
++        bs.pos0 = 0u;
++        bs.keys.k = dkc;
++        bs.keys.v = dvc;
++        bs.keys.n_keys = 1u;
++        bs.keys.block_table = dpages;
++        bs.gate = dg;
++        bs.out = dout_ref;
++        CHECK(!attn_core_run_tree(bcore, &bs, &bt, nullptr, nullptr, nullptr, nullptr));
++        attn_core_destroy(bcore);
++      }
++      CHECK(hipFree(bdscr) == hipSuccess);
++    }
++  }
++
 +  attn_core_destroy(core);
 +  CHECK(hipFree(dscr) == hipSuccess && hipFree(dq) == hipSuccess && hipFree(dk) == hipSuccess &&
 +        hipFree(dv) == hipSuccess && hipFree(dg) == hipSuccess && hipFree(dones) == hipSuccess &&
@@ -14485,7 +14612,7 @@ index fa0c0693..bccc4612 100644
  int main() {
    std::printf("[test_mg_attn_gpu] start\n");
    int devices = 0;
-@@ -357,6 +974,15 @@ int main() {
+@@ -357,6 +1004,15 @@ int main() {
    // Global paged Q4_1 past 4096 keys: the 128 -> 512 key-chunk switch, a chunk straddling it, 512-key chunk merges
    // (the 1M context's whole range past 4K; the chunks' sum puts one step across 4096)
    test_mode(false, ATTN_ROWS_Q4_1, 4096 + 1000, 0);
@@ -14774,10 +14901,10 @@ index 74d709dc..df065bad 100644
      CHECK(oseq_seed(s_fresh, 0, (int32_t) n_prompt, err));
      while (fresh_toks.size() < plain_toks.size()) {
 diff --git a/tests/gpu/test_q4x_dflash_ops_gpu.hip b/tests/gpu/test_q4x_dflash_ops_gpu.hip
-index af06e1f3..27bc155b 100644
+index af06e1f3..2b20a002 100644
 --- a/tests/gpu/test_q4x_dflash_ops_gpu.hip
 +++ b/tests/gpu/test_q4x_dflash_ops_gpu.hip
-@@ -820,6 +820,179 @@ static void fused_qk_and_seed() {
+@@ -820,6 +820,275 @@ static void fused_qk_and_seed() {
    std::printf("  fused_qk_and_seed: qk_rms_rope & k_rms_rope_ring_f16 match unfused bit for bit\n");
  }
  
@@ -14948,16 +15075,112 @@ index af06e1f3..27bc155b 100644
 +    hipFree(dpd), hipFree(dsc);
 +  }
 +  hipFree(dv), hipFree(dh), hipFree(di), hipFree(dsc_out), hipFree(dsc_cap_ref), hipFree(d_anchor0), hipFree(dpath);
++
++  // Extended shapes: rank=512 (multi-stage Q4_K/BF16/Q8_0), rank=320 (partial tail), k=8, OOB anchor0, alignment guards
++  {
++    struct Shape {
++      uint32_t rank, k;
++      int32_t anchor;
++      uint32_t cb;
++    };
++    const Shape shapes[] = {
++        {512u, 16u, 3, (uint32_t) QTYPE_Q4_K},
++        {512u, 16u, 5, (uint32_t) QTYPE_BF16},
++        {320u, 8u, 1, (uint32_t) QTYPE_Q8_0},
++        {320u, 8u, -1, (uint32_t) QTYPE_BF16},
++    };
++    for (const Shape& sh : shapes) {
++      const QTypeInfo* qi = qtype_info(sh.cb);
++      const uint64_t rb = (uint64_t) (sh.rank / qi->values) * qi->bytes;
++      std::vector<float> sv = rand_vec((size_t) rows * sh.k), shp = rand_vec((size_t) rows * sh.rank);
++      std::vector<int32_t> si((size_t) rows * sh.k);
++      for (uint32_t j = 0; j < rows; j++)
++        for (uint32_t c = 0; c < sh.k; c++) si[j * sh.k + c] = (int32_t) ((j * 7u + c * 5u + 2u) % vocab);
++      std::vector<uint8_t> sp((size_t) vocab * rb), ss((size_t) vocab * rb);
++      if (sh.cb == QTYPE_Q8_0) {
++        std::vector<float> tmp;
++        for (uint32_t r = 0; r < vocab; r++) q8_row(&sp[(size_t) r * rb], sh.rank, tmp);
++        for (uint32_t r = 0; r < vocab; r++) q8_row(&ss[(size_t) r * rb], sh.rank, tmp);
++      } else if (sh.cb == QTYPE_BF16) {
++        auto fb = [&](std::vector<uint8_t>& buf) {
++          for (size_t i = 0; i < buf.size(); i += 2) {
++            const float f = rnd() * 0.2f;
++            uint32_t u;
++            std::memcpy(&u, &f, 4);
++            const uint16_t bf = (uint16_t) (u >> 16);
++            std::memcpy(&buf[i], &bf, 2);
++          }
++        };
++        fb(sp), fb(ss);
++      } else {
++        auto fq = [&](std::vector<uint8_t>& buf) {
++          for (size_t off = 0; off < buf.size(); off += QTYPE_Q4_K_BYTES) {
++            const _Float16 d = (_Float16) (0.04f + 0.04f * std::fabs(rnd()));
++            const _Float16 dmin = (_Float16) (0.02f + 0.03f * std::fabs(rnd()));
++            std::memcpy(&buf[off], &d, 2);
++            std::memcpy(&buf[off + 2], &dmin, 2);
++            for (size_t i = 4; i < QTYPE_Q4_K_BYTES; i++) {
++              seed = seed * 1664525u + 1013904223u;
++              buf[off + i] = (uint8_t) ((seed >> 16) & 0xFFu);
++            }
++          }
++        };
++        fq(sp), fq(ss);
++      }
++      float *dsv = dev_of(sv), *dsh = dev_of(shp), *dso = nullptr;
++      int32_t *dsi = dev_of(si), *dsa = dev_of(std::vector<int32_t>{sh.anchor}), *dsp_out = nullptr;
++      uint8_t *dsp_d = dev_of(sp), *dss_d = dev_of(ss);
++      CHECK(hipMalloc(&dso, (size_t) rows * sh.k * sh.k * 4) == hipSuccess &&
++            hipMalloc(&dsp_out, (size_t) rows * 4) == hipSuccess);
++      CHECK(q4x_df_tree_scores(dsv, dsi, rows, sh.k, dsh, sh.rank, sh.cb, dsp_d, dss_d, vocab, sh.anchor, 0.0f, dso,
++                               nullptr));
++      const std::vector<float> sg = host_of(dso, (size_t) rows * sh.k * sh.k);
++      if (sh.anchor < 0) {
++        for (uint32_t c = 0; c < sh.k; c++) CHECK(sg[c] == -INFINITY);
++      } else {
++        std::vector<int32_t> pt(rows, -1);
++        uint32_t cur_p = 0u;
++        for (uint32_t j = 0; j < rows; j++) {
++          float best = -INFINITY;
++          uint32_t best_c = 0u;
++          int32_t best_tok = -1;
++          for (uint32_t c = 0; c < sh.k; c++) {
++            const float s = sg[((size_t) j * sh.k + cur_p) * sh.k + c];
++            if (s > best) best = s, best_c = c, best_tok = si[(size_t) j * sh.k + c];
++          }
++          pt[j] = best_tok;
++          cur_p = best_c;
++        }
++        CHECK(q4x_df_select_lanes_typed(dsv, dsi, 1u, rows, sh.k, dsh, sh.rank, sh.cb, dsp_d, dss_d, vocab, dsa, 0.0f,
++                                        dsp_out, nullptr));
++        CHECK(pt == host_of(dsp_out, rows));
++      }
++      // Alignment guard checks
++      if (sh.cb == QTYPE_Q4_K) {
++        CHECK(!q4x_df_tree_scores(dsv, dsi, rows, sh.k, dsh, sh.rank, sh.cb, dsp_d + 2u, dss_d, vocab, 0, 0.0f, dso,
++                                  nullptr));
++        CHECK(!q4x_df_tree_scores(dsv, dsi, rows, sh.k, dsh, sh.rank, sh.cb, dsp_d, dss_d + 2u, vocab, 0, 0.0f, dso,
++                                  nullptr));
++        CHECK(!q4x_df_select_lanes_typed(dsv, dsi, 1u, rows, sh.k, dsh, sh.rank, sh.cb, dsp_d + 4u, dss_d, vocab, dsa,
++                                         0.0f, dsp_out, nullptr));
++      } else if (sh.cb == QTYPE_Q8_0) {
++        CHECK(!q4x_df_select(dsv, dsi, rows, sh.k, dsh, sh.rank, dsp_d + 1u, dss_d, vocab, 1, 0.0f, dsp_out, nullptr));
++      }
++      CHECK(hipFree(dsv) == hipSuccess && hipFree(dsh) == hipSuccess && hipFree(dsi) == hipSuccess &&
++            hipFree(dsa) == hipSuccess && hipFree(dso) == hipSuccess && hipFree(dsp_out) == hipSuccess &&
++            hipFree(dsp_d) == hipSuccess && hipFree(dss_d) == hipSuccess);
++    }
++  }
 +  std::printf(
 +      "  tree_scores: 512T coalesced Q8_0/BF16/Q4_K 0-ULP (cap=0), 0-ULP vs ops_softcap (cap=30, host rel %.2e),"
-+      " greedy path == select_lanes_typed\n",
++      " greedy path == select_lanes_typed (+rank=512/320, k=8, OOB anchor, align guards)\n",
 +      max_cap_rel);
 +}
 +
  int main() {
    std::setvbuf(stdout, nullptr, _IONBF, 0);
    std::printf("[test_q4x_dflash_ops_gpu] start\n");
-@@ -834,6 +1007,7 @@ int main() {
+@@ -834,6 +1103,7 @@ int main() {
    topk();
    softcap();
    select();

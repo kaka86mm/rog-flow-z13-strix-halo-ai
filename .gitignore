@@ -8,6 +8,11 @@ __pycache__/
 # Patch rejects & backups
 *.orig
 *.rej
+*.swp
+*.swo
+*~
+*.bak*
+.coverage
 
 # Local secrets & runtime configs
 *.env

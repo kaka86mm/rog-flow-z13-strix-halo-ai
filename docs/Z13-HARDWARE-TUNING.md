@@ -84,7 +84,7 @@ Sleep/resume on Strix Halo with 65+ GiB of pinned ROCm GTT buffers + USB4/NHI + 
 | `custom` | Firmware custom | — | Direct `z13ctl profile --set custom` |
 | `auto` | AC → `performance`, DC → `efficient` | Auto | One-shot AC/battery profile apply |
 
-### Verified Real-Silicon TDP + Fan Curve + Curve Optimizer Sweet Spot (GZ302EA AC, `kv_q8: true`)
+### Verified Real-Silicon TDP + Fan Curve + Curve Optimizer Sweet Spot (GZ302EA AC, `kv_q8: true`; Qwen4 column measured on `gufo 0.44.0`, 6K prompt — `gufo 0.45.0` reaches `3239.6 / 123.1 tok/s` on 9.3K)
 
 Stepwise benchmarking on AC power across `60/75/80W`, `75/90/93W`, `80/92/93W --force`, and CPU Curve Optimizer `0 → -10 → -15 → -20 → -25` (validated via a 32-thread per-core peak-boost CoreCycler up to `5,140 MHz` + C-state idle transitions + simultaneous 89W Muse 13.2K GPU prefill load-line droop, **`0` MCE / GPU / SMU kernel errors**):
 

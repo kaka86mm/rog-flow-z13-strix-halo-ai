@@ -1,5 +1,5 @@
 """
-Bilingual (简体中文 / English) Internationalization Manager for Strix Halo Command Center (v8.8.3).
+Bilingual (简体中文 / English) Internationalization Manager for Strix Halo Command Center (v8.8.6).
 Persists user language preference ('auto' | 'zh' | 'en') to ~/.config/strix-halo-dashboard/settings.json
 and emits live change signals for instant zero-restart switching.
 """
@@ -60,8 +60,18 @@ STRINGS = {
         "svc_muse": "MUSE GLIMMER 1.5",
         "svc_gufo": "QWEN4-35B (GUFO)",
         "svc_jev": "JEV / NPU",
+        "svc_skydive": "MINISKYDIVE",
         "svc_clash": "CLASH CORE",
         "svc_nblink": "NodeBabyLink",
+        "btn_console": "Console",
+        "btn_live_mode": "Live",
+        "tip_live_mode": "Toggle Dry-Run vs real mouse/keyboard control (restarts service if running)",
+        "st_dry_run": "Dry",
+        "st_live": "Live",
+        "logs_skydive_title": "MiniSkydive-Z13 Logs (miniskydive-z13)",
+        "menu_ai_skydive": "MiniSkydive (:{port})",
+        "menu_open_console": "Open Web Console",
+        "menu_skydive_live": "Live Control Mode (Mouse/Keys)",
         "btn_router_mon": "Monitor",
         "btn_metrics": "Metrics",
         "btn_logs": "Logs",
@@ -80,7 +90,7 @@ STRINGS = {
         # Footer
         "btn_auto_switch": "Auto Switch",
         "btn_batt_guard": "Batt AI Guard",
-        "tip_batt_guard": "Automatically stop local GPU LLM services (gufo + Muse) when switching to battery",
+        "tip_batt_guard": "Automatically stop local AI services (gufo + Muse + MiniSkydive) when switching to battery",
         "btn_ops_center": "Ops Center",
         "btn_lang_toggle": "中",
         "tip_lang_toggle": "Switch language (中文 / English)",
@@ -310,8 +320,18 @@ STRINGS = {
         "svc_muse": "MUSE GLIMMER 1.5",
         "svc_gufo": "QWEN4-35B (gufo)",
         "svc_jev": "JEV / NPU",
+        "svc_skydive": "MINISKYDIVE",
         "svc_clash": "CLASH 代理",
         "svc_nblink": "节点小宝",
+        "btn_console": "控制台",
+        "btn_live_mode": "实控",
+        "tip_live_mode": "切换 Dry-Run 演练 / 真实键鼠控制（运行中会自动重启生效）",
+        "st_dry_run": "演练",
+        "st_live": "实控",
+        "logs_skydive_title": "MiniSkydive-Z13 服务日志 (miniskydive-z13)",
+        "menu_ai_skydive": "MiniSkydive (:{port})",
+        "menu_open_console": "打开 Web 控制台",
+        "menu_skydive_live": "真实键鼠控制 (Live)",
         "btn_router_mon": "路由监控",
         "btn_metrics": "监控",
         "btn_logs": "日志",
@@ -330,7 +350,7 @@ STRINGS = {
         # Footer
         "btn_auto_switch": "插电自动切换",
         "btn_batt_guard": "离电停模型",
-        "tip_batt_guard": "切换电池供电时自动停止本地 GPU 模型（gufo + Muse）省电",
+        "tip_batt_guard": "切换电池供电时自动停止本地 AI 服务（gufo + Muse + MiniSkydive）省电",
         "btn_ops_center": "运维中心",
         "btn_lang_toggle": "EN",
         "tip_lang_toggle": "切换语言 (中文 / English)",

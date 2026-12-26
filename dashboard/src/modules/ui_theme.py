@@ -378,6 +378,7 @@ def icon_color(role, mode="dark"):
         "accent": p["icon_accent"],
         "sky": p["icon_sky"],
         "text": p["text_strong"],
+        "white": "#FFFFFF",
     }.get(role, p["icon_muted"])
 
 
@@ -442,7 +443,11 @@ def _set_btn_style(btn, obj_name, enabled, icon_name, active_role, icon_size, mo
     """Apply objectName, enabled state, cursor, and themed icon in one atomic step (memoized)."""
     en = bool(enabled)
     key = (obj_name, en, icon_name, active_role, icon_size, mode)
-    if getattr(btn, "_last_btn_style", None) == key:
+    if (
+        getattr(btn, "_last_btn_style", None) == key
+        and btn.isEnabled() == en
+        and btn.objectName() == obj_name
+    ):
         return
     btn._last_btn_style = key
     btn.setEnabled(en)
@@ -760,6 +765,24 @@ QPushButton#danger_btn:hover {{
     color: {p['danger_hover_text']};
 }}
 QPushButton#danger_btn:disabled {{
+    background-color: {p['btn_dis_bg']};
+    border-color: {p['btn_dis_border']};
+    color: {p['btn_dis_text']};
+}}
+QPushButton#live_active_btn {{
+    background-color: #E11D48;
+    border: 1px solid #FB7185;
+    border-radius: 6px;
+    color: #FFFFFF;
+    font-size: 11px;
+    font-weight: 700;
+    padding: 0 10px;
+}}
+QPushButton#live_active_btn:hover {{
+    background-color: #BE123C;
+    border-color: #FECDD3;
+}}
+QPushButton#live_active_btn:disabled {{
     background-color: {p['btn_dis_bg']};
     border-color: {p['btn_dis_border']};
     color: {p['btn_dis_text']};

@@ -6,7 +6,7 @@
 1. **Flow Z13 全套 Linux 硬件与电源/内存优化配置**（内核启动项、amdgpu initramfs、`memlock` 无限制配置、S0i3 深度睡眠 + 5 分钟休眠、防误唤醒 udev、休眠前安全释放 GPU/NPU 守卫、60/180Hz 自动切换、TDP/降压 CLI）
 2. **NPU + GPU 异构本地 AI 全家桶与智能网关 `z13-router` v2.6.1**（Jev NPU 80ms 四维路由含思考升级/可选 NSFW 分流/解耦高危护栏 × Qwen4-35B-A3B 快车道 × Muse Glimmer 1.5 30B 1M 上下文深车道 + 毫秒级可抢占影子预热、双后端 OpenAI 全协议归一、独立 `.env` 自动加载与局域网白名单支持）
 3. **`libosmos v0.37.1` gfx1151 专项算子、EMA 门控 `15↔31` 节点混合分支树与原生 Meta INT4 补丁集**（完整保留上游 `v0.34–v0.37.1` 的 `RN==2` 12-wave + `uint4` 写回、burst GEN 合并、`cache_prompt: false`、**逐 token SSE 流式输出（`0.14 → 0.98`，流畅度 `7×`）**、`auto_stream_ngram`、**`v0.36.1` 27.9× W4A8 KLD 精度修复（`gs=32`、`mean_KLD=0.000402`）**与 **4096-tok 高清视觉 OCR**，并叠加 `m16_kernel` 延迟 scale + 零额外 LDS `float4` 合并写（**`VGPR 120 → 103`, `14 waves/SIMD`**）、`split_rm2` `uint4` 16B 合并写（含 `65..512` 路由提速 **`ffn -3.3%`**、`fq4.o` **`40/40 SCR=0`**）、Wave 2 `512T select_lanes_kernel` 与 Wave 3 `512T tree_scores_kernel`（`q4x_dflash.o` **`57/57 SCR=0`**）、Wave 3 上下文分带草稿词表（draft `lm_head` **`10,374 → 2,532` tiles, `-75.6%`**，`draft -1.84–2.23 ms`，固定提示解码 **`+1.52–2.41%`**）、`fa_mg16_tree_kernel` 去溢出（`NW=8` `6/6 SCR=0`，`NW=16` `SCR 288 → 8–32 B`）及 Muse `S=3..4` `cum_min=0.30` 调优（`S=4` 达 **`154.1 tok/s`**））
-4. **Strix Halo Command Center v8.8.5 桌面控制中心**（PyQt6 托盘 + `strix-halo-dashboard.service` 守护 + 原子 `fcntl.flock` 防双开 + 有界 SVG 缓存与零泄漏稳态 `~140 MiB` RSS + 明暗自适应与中英文实时切换）
+4. **Strix Halo Command Center v8.8.6 桌面控制中心**（PyQt6 托盘 + `services/systemd/user/strix-halo-dashboard.service` 守护 + 可滚动 AI 与运维面板 + 可选 **MiniSkydive-Z13** 卡片 + 原子 `fcntl.flock` 防双开 + 有界 SVG 缓存与零泄漏稳态 `~140 MiB` RSS + 明暗自适应与中英文实时切换）
 
 ---
 
@@ -16,12 +16,12 @@
 
 ```mermaid
 flowchart LR
-    Client["OpenAI 客户端 / IDE / Agent\nhttp://127.0.0.1:8082/v1 (model: auto)"]
-    Router["Z13 智能路由网关 (:8082)\n跨卡互斥门控 · 会话粘性 · 影子预热"]
-    Jev["System 1: XDNA2 NPU (:52625)\nFastFlowLM d1-omni:2b\n~80ms · 0 输出 token"]
-    Q4["System 2 快车道 (:8080)\nQwen4-35B-A3B MoE (仅 3B 激活)\nUD-Q4_K_XL + DFlash2 · 256K 上下文"]
-    Muse["System 2 深车道 (:8081)\nMuse Glimmer 1.5 30B Dense\nW4A8 FQ4 + DFlash-2 + ViT-G/14 · 1M 上下文"]
-    CC["Strix Halo Command Center v8.8.5\nPyQt6 托盘 · 实时监控 · 一键运维"]
+    Client["OpenAI 客户端 / IDE / Agent<br/>http://127.0.0.1:8082/v1 (model: auto)"]
+    Router["Z13 智能路由网关 (:8082)<br/>跨卡互斥门控 · 会话粘性 · 影子预热"]
+    Jev["System 1: XDNA2 NPU (:52625)<br/>FastFlowLM d1-omni:2b<br/>~80ms · 0 输出 token"]
+    Q4["System 2 快车道 (:8080)<br/>Qwen4-35B-A3B MoE (仅 3B 激活)<br/>UD-Q4_K_XL + DFlash2 · 256K 上下文"]
+    Muse["System 2 深车道 (:8081)<br/>Muse Glimmer 1.5 30B Dense<br/>W4A8 FQ4 + DFlash-2 + ViT-G/14 · 1M 上下文"]
+    CC["Strix Halo Command Center v8.8.6<br/>PyQt6 托盘 · 实时监控 · 一键运维"]
 
     Client --> Router
     Router <-->|"80ms 路由 / 思考档位 / 高危拦截"| Jev
@@ -40,14 +40,14 @@ flowchart LR
 
 | 指标 | 真机实测 | 说明 |
 |---|---:|---|
-| **Muse Glimmer 1.5 (`:8081`) 原生 Meta INT4** | **`5.4–5.7 s` 冷启 · `27.7 GiB` (`kv_q8`)** | `libosmos v0.37.1`：4 分片并行直读 Meta `fractional_q4` + **`27.9×` W4A8 KLD 修复**（`gs=32`）+ **`kv_q8: true`**（**`15.6×` Global KV 精度**）+ 逐 token SSE（`0.98` ratio）+ `cache_prompt: false` |
+| **Muse Glimmer 1.5 (`:8081`) 原生 Meta INT4** | **`5.4–5.7 s` 冷启 · `27.7 GiB` (`kv_q8`)** | `libosmos v0.37.1`：4 分片并行直读 Meta `fractional_q4` + **`27.9×` W4A8 KLD 修复**（`gs=32`，`mean_KLD=0.000402`）+ **`kv_q8: true`**（**`15.6×` Global KV 精度**，`0.000526`）+ 逐 token SSE（`0.98` ratio）+ `cache_prompt: false` |
 | **Muse Glimmer 1.5 (`:8081`) 单流解码** | **`60.0–102.3+ tok/s`** | `v0.37.1` + `m16` **`14 waves/SIMD`（`103 VGPR`）** + union-LDS `float4` + EMA 门控 `15↔31` 混合树（`json_reason` `49.8 → 60.0 tok/s` **`+20.5%`**，`zh_prose` `59.7 → 70.6 tok/s` **`+18.3%`**，`code_edit` `102.3 tok/s`）；Wave 3 上下文分带草稿词表（`-75.6%` tiles，draft **`-1.84–2.23 ms`**）固定提示再涨 **`+1.52–2.41%`**（`code_edit` `92.8→95.0`，`json_reason` `50.6→51.4`，`zh_prose` `58.4→59.9`） |
 | **Muse Glimmer 1.5 (`:8081`) 四路并发** | **`154.1 tok/s`** | `S=4` 3 次均值（`[154.0, 158.3, 149.9]`，`muse S=3..4 cum=0.30`，对比 `v0.37.0` `144.2` **`+6.9%`**、对比上游默认 `0.001` **`+10.8%`**）；Wave 2 `512T select_lanes_kernel` + Wave 3 分带词表（`3,159` tiles）固定提示 `S=4` **`120.5→123.3`** 后再涨 **`118.0→120.5`（`+2.14%`）** |
 | **Muse Glimmer 1.5 (`:8081`) 冷预填充** | **`552.8–560.8 tok/s`** | 无损 `gs=32` `RM=2` + `split_rm2` `uint4` 16B 合并写（Wave 2 将 `65..512` 路由到 `split_rm2<32>`，`ptok=373` `read steps -2.3%`、`ffn -3.3%`、HTTP **`+1.9%`**；Wave 3 `fq4.o` **`40/40`**、`q4x_dflash.o` **`57/57 SCR=0`**，反序预填充持平 `≤ 0.37%`） |
 | **Muse Global `Q4_1` / `Q8_0` 注意力 (`@64K`)** | **`2.91×` 解码 / `+30.8%` 预填充** | `v_pk_fma_f16` `Q4_1` + 显式隔离 `mg16` `Q8_0` + 4 级 `128→1K→4K→8K` 1M 分块（`Q4_1` 基础总占 `18.41 GiB`） |
 | **Muse ViT-G/14 视觉编码 (`448×448`)** | **`648–814 ms` 加载 · `300 ms` 编码** | 最高 **4096 tok/图** OCR + PNG Alpha + Lanczos-3 + EXIF + 全链融合视觉管线（0-ULP 一致，`0 B` 泄漏） |
 | **Muse 混推最大 ITL 抖动** | **`7,270 ms → 567 ms`** | 降幅 **`12.8×`**，中位 ITL `81.8 ms`，纯预填充 0 回归 |
-| **Muse 并发换出槽位命中（5.3K tok）** | **`174–280 ms` vs `8.9 s`** | **`32–51×` 提速**（2048-tok 零拷贝回滚 + 非破坏 `slots_read_stream` + 4 路 64-bit `fast_hash64`） |
+| **Muse 并发换出槽位命中（5.3K tok）** | **`174–280 ms` vs `8.9 s`** | **`32–51×` 提速**（2048-tok 零拷贝回滚 + 上游 `v0.37.1` 非破坏 `slots_read_stream`） |
 | **Jev NPU (`:52625`, `d1-omni:2b`) 决策** | **`78–84 ms`** | `flm v1.0.17` 6 模型真机帕累托冠军（`82.6 ms`, `54/56 = 96.4%`, 唯一带音频；对比 `d3:*` `215–1,588 ms`）+ 破坏性命令拦截（`risk=0.95`） |
 | **跨模型升级 (`Qwen4 → Muse`, 3.5K tok)** | **`582 ms` vs `5,994 ms`** | 空闲影子预热命中 **`98.6%` KV 缓存**，首字提速 **`10.3×`** |
 | **双模型串行切换 (`Q4 ↔ Muse`)** | **实测 `~0 ms` 损失** | Qwen4 TTFT `61–84 ms`，Muse TTFT `644–649 ms` |
@@ -63,11 +63,11 @@ flowchart LR
 ```text
 ├── docs/                           # 硬件调优、异构架构、libosmos gfx1151 补丁深度文档
 ├── examples/                       # 客户端配置模板（pi-models.json.example → ~/.pi/agent/models.json）
-├── router/                         # z13-router v2.6.1 智能路由网关 + 38 项自动化边界测试套件
+├── router/                         # z13-router v2.6.1 智能路由网关 + 39 项自动化边界测试套件
 ├── services/                       # Qwen4 / Muse / Jev 启动脚本与 portable systemd 单元
 ├── system/                         # Flow Z13 全套系统配置 (amdgpu/memlock/udev/sysctl/sleep/pwrcfg/60-180Hz)
 ├── patches/                        # libosmos v0.37.1 gfx1151 优化与混推调度完整统一补丁
-├── dashboard/                      # Strix Halo Command Center v8.8.5 (PyQt6 桌面监控与运维中心 + 单元测试)
+├── dashboard/                      # Strix Halo Command Center v8.8.6 (PyQt6 桌面监控与运维中心 + 16 项单元测试)
 ├── scripts/install.sh              # 模块化一键安装脚本 (--system / --services / --dashboard / --all)
 └── THIRD_PARTY_NOTICES.md          # 上游开源项目许可证与版权声明
 ```

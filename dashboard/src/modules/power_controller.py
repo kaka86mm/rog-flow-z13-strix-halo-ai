@@ -68,12 +68,13 @@ def _find_hwmon(target_name):
 class PowerController:
     """Manages power profiles, TDP (asus-armoury), undervolt, fan curves, and live sysfs telemetry via z13ctl v1.4+."""
 
-    def __init__(self, notifier, display_ctrl=None, rgb_ctrl=None, llm_ctrl=None, muse_ctrl=None):
+    def __init__(self, notifier, display_ctrl=None, rgb_ctrl=None, llm_ctrl=None, muse_ctrl=None, skydive_ctrl=None):
         self.notifier = notifier
         self.display = display_ctrl
         self.rgb = rgb_ctrl
         self.llm = llm_ctrl
         self.muse = muse_ctrl
+        self.skydive = skydive_ctrl
         self._sudo_denied = False
         self.available = self.check_available()
         self.current_profile = self._read_current_profile()
@@ -377,8 +378,12 @@ class PowerController:
         with self._lock:
             self._auto_stop_llm = bool(enabled)
             self._save_auto_config()
-        state = "enabled (stops Qwen4 + Muse on battery)" if enabled else "disabled"
-        self.notifier.notify("Battery AI Guard", f"Auto-stop GPU LLMs {state}", "info", 2500)
+        if enabled:
+            targets = "Qwen4 + Muse + MiniSkydive" if (self.skydive is not None and self.skydive.is_installed()) else "Qwen4 + Muse"
+            state = f"enabled (stops {targets} on battery)"
+        else:
+            state = "disabled"
+        self.notifier.notify("Battery AI Guard", f"Auto-stop local AI {state}", "info", 2500)
 
     def check_auto_switch_async(self):
         """<1ms sysfs edge detector safe to call on the 3s UI timer; spawns a worker thread only on AC/DC transition."""
@@ -418,6 +423,8 @@ class PowerController:
                         threading.Thread(target=self.llm.stop, daemon=True).start()
                     if self.muse is not None and self.muse.is_active():
                         threading.Thread(target=lambda: self.muse.service_action("stop"), daemon=True).start()
+                    if self.skydive is not None and self.skydive.is_installed() and self.skydive.is_active():
+                        threading.Thread(target=lambda: self.skydive.service_action("stop"), daemon=True).start()
             except Exception:
                 pass
 
